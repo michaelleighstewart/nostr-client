@@ -5,6 +5,7 @@ import {Bucket} from 'aws-cdk-lib/aws-s3';
 import {CloudFrontWebDistribution, OriginProtocolPolicy, ViewerProtocolPolicy, ViewerCertificate} from 'aws-cdk-lib/aws-cloudfront';
 import {BucketDeployment, Source} from 'aws-cdk-lib/aws-s3-deployment';
 import {HostedZone, ARecord, RecordTarget} from "aws-cdk-lib/aws-route53";
+import {HttpsRedirect} from 'aws-cdk-lib/aws-route53-patterns';
 import {CloudFrontTarget} from 'aws-cdk-lib/aws-route53-targets';
 import {Certificate} from "aws-cdk-lib/aws-certificatemanager";
 import {StringParameter} from 'aws-cdk-lib/aws-ssm';
@@ -75,6 +76,15 @@ export class NostrClientStack extends Stack {
           target: siteTarget
         }
       );
+      // Redirect rather than serve the site twice: sign-ins are stored per address
+      new HttpsRedirect(this, "GhostcopywriteWwwRedirect", {
+        zone: zone,
+        recordNames: ['www.ghostcopywrite.com'],
+        targetDomain: 'ghostcopywrite.com',
+        // The site's own certificate doesn't cover www, but the wildcard one does
+        certificate: Certificate.fromCertificateArn(this, 'GhostcopywriteWildcardCert',
+          'arn:aws:acm:us-east-1:183725167303:certificate/b9ad98b3-7c81-439c-b6e3-7e4c228dd9d8')
+      });
     }
     else {
       new ARecord(this, "GhostcopywriteARecord_" + env, 
