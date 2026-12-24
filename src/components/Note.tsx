@@ -9,7 +9,8 @@ import { ExtendedEvent, Metadata, Reaction } from '../utils/interfaces';
 import Loading from './Loading';
 import { showCustomToast } from './CustomToast';
 import { Helmet } from 'react-helmet-async';
-import { fetchMetadataReactionsAndReplies } from '../utils/noteUtils';
+import { getParentId } from '../utils/algoUtils';
+import { countEvent } from '../utils/noteStats';
 import ThreadedReply from "./ThreadedReply";
 
 interface PostProps {
@@ -38,12 +39,6 @@ const toEventId = (id: string | undefined): string | undefined => {
   return id;
 };
 
-// NIP-10: marked tags first, then the older convention where the last e tag is the parent
-const getParentId = (tags: string[][]): string | undefined => {
-  const eTags = tags.filter(tag => tag[0] === 'e' && tag[3] !== 'mention');
-  return (eTags.find(tag => tag[3] === 'reply') ?? eTags.find(tag => tag[3] === 'root') ?? eTags[eTags.length - 1])?.[1];
-};
-
 const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const { id: idParam } = useParams<{ id: string }>();
   const id = toEventId(idParam);
@@ -51,11 +46,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const [loading, setLoading] = useState(true);
   const [replyContent, setReplyContent] = useState('');
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
-  const [_reactions, _setReactions] = useState<Reaction[]>([]);
-  const [_reposts, _setReposts] = useState<Reply[]>([]);
-  const [allReactions, setAllReactions] = useState<Record<string, Reaction[]>>({});
-  const [allReplies, setAllReplies] = useState<Record<string, ExtendedEvent[]>>({});
-  const [allReposts, setAllReposts] = useState<Record<string, ExtendedEvent[]>>({});
   const [allRepliesNew, setAllRepliesNew] = useState<Record<string, Reply>>({});
   const [threadedReplies, setThreadedReplies] = useState<Record<string, Reply>>({});
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -68,15 +58,12 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
     if (!pool || !id || !isPoolReady) return;
   
     const allReplies: Record<string, Reply> = {};
-    const allRepliesToSend: Record<string, ExtendedEvent> = {};
   
     const sub = pool.subscribeManyEose(
       RELAYS,
       [
         { kinds: [1], ids: [id] },
-        { kinds: [1], '#e': [id] },
-        { kinds: [7], '#e': [id] },
-        { kinds: [6], '#e': [id] }
+        { kinds: [1], '#e': [id] }
       ],
       {
         onevent: (event: Event) => {
@@ -104,59 +91,15 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
               setEvent(newReplyExtendedEvent);
             } else {
               allReplies[event.id] = newReply;
-              allRepliesToSend[event.id] = newReplyExtendedEvent;
-            }
-          } else if (event.kind === 7) {
-            // Handle reactions
-            const postId = event.tags.find(tag => tag[0] === 'e')?.[1];
-            if (postId) {
-              const newReaction: Reaction = {
-                id: event.id,
-                liker_pubkey: event.pubkey,
-                type: event.content,
-                sig: event.sig
-              };
-              setAllReactions(prevReactions => ({
-                ...prevReactions,
-                [postId]: [...(prevReactions[postId] || []), newReaction]
-              }));
-            }
-          } else if (event.kind === 6) {
-            // Handle reposts
-            const postId = event.tags.find(tag => tag[0] === 'e')?.[1];
-            if (postId) {
-              setAllReposts(prevReposts => ({
-                ...prevReposts,
-                [postId]: [...(prevReposts[postId] || []), event as unknown as ExtendedEvent]
-              }));
             }
           }
         },
         onclose: () => {
           setAllRepliesNew(allReplies);
-          setAllReplies(prevReplies => {
-            const updatedReplies = { ...prevReplies };
-            Object.entries(allRepliesToSend).forEach(([eventId, reply]) => {
-              updatedReplies[eventId] = [...(updatedReplies[eventId] || []), reply];
-            });
-            return updatedReplies;
-          });
           setLoading(false);
   
-          // Fetch metadata, reactions, and reposts for all replies
-          const allEvents = Object.values(allRepliesToSend);
-          if (pool && allEvents.length > 0) {
-            fetchMetadataReactionsAndReplies(
-              pool,
-              allEvents,
-              [],
-              [],
-              setMetadata,
-              setAllReactions,
-              setAllReplies,
-              setAllReposts
-            );
-          }
+          loadMetadata(pool, Object.values(allReplies).map(reply => reply.pubkey))
+            .then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
         },
       }
     );
@@ -196,26 +139,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
     loadMetadata(pool, [post.pubkey]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
   }, [pool, post]);
 
-  useEffect(() => {
-    if (!pool || !post) return;
-  
-    const fetchData = async () => {
-      const allEvents = [post];
-      await fetchMetadataReactionsAndReplies(
-        pool,
-        allEvents as unknown as ExtendedEvent[],
-        [],
-        [],
-        setMetadata,
-        setAllReactions,
-        setAllReplies,
-        setAllReposts
-      );
-    };
-  
-    fetchData();
-  }, [pool, post]);
-
   const handleReplyClick = (_replyId: string) => {
     //window.location.href = `/note/${replyId}`;
   };
@@ -242,6 +165,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         content: replyContent,
       }, nostrExists, keyValue);
       await publishEvent(pool, signedEvent);
+      countEvent(signedEvent);
       // Add the new reply to the replies state
       const newReply: Reply = {
         id: signedEvent.id,
@@ -364,9 +288,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         nostrExists={nostrExists}
         keyValue={keyValue}
         metadata={metadata}
-        allReactions={allReactions}
-        allReplies={allReplies}
-        allReposts={allReposts}
         setMetadata={setMetadata}
       />
     ))

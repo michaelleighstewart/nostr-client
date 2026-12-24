@@ -19,8 +19,9 @@ import SharedAlgorithmPage from './components/SharedAlgorithmPage';
 import SocialGraph from './components/SocialGraph';
 import { useState, useEffect, useMemo, useCallback } from "react";
 
-import { QueuedPool } from './utils/relayPool';
-import { getNostrPublicKeySafe } from './utils/profileUtils';
+import { QueuedPool, toPubkey } from './utils/relayPool';
+import { getNostrPublicKeySafe, getUserPublicKey } from './utils/profileUtils';
+import { setViewer } from './utils/noteStats';
 import { safeSetItem } from './utils/cachingUtils';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -59,6 +60,20 @@ function App() {
     if (!nostrExists || key) return;
     getNostrPublicKeySafe().then(pk => { if (pk) setKey(pk); });
   }, [nostrExists]);
+
+  useEffect(() => {
+    if (nostrExists === null) return;
+    if (!key) {
+      setViewer(pool, null);
+      return;
+    }
+    let cancelled = false;
+    // With an extension, the key can be the public key it gave us
+    const pubkey = toPubkey(key);
+    (pubkey ? Promise.resolve(pubkey) : getUserPublicKey(nostrExists, key).catch(() => null))
+      .then(pk => { if (!cancelled) setViewer(pool, pk); });
+    return () => { cancelled = true; };
+  }, [pool, nostrExists, key]);
 
   const isLoggedIn = useMemo(() => nostrExists || !!key, [nostrExists, key]);
 

@@ -1,4 +1,4 @@
-import { ExtendedEvent, Metadata, Reaction, Reply } from "../utils/interfaces";
+import { Metadata, Reply } from "../utils/interfaces";
 import { nip19, SimplePool } from "nostr-tools";
 import NoteCard from "./NoteCard";
 import React, { useMemo } from "react";
@@ -12,9 +12,6 @@ interface ThreadedReplyProps {
     nostrExists: boolean | null;
     keyValue: string;
     metadata: Record<string, Metadata>;
-    allReactions: Record<string, Reaction[]>;
-    allReplies: Record<string, ExtendedEvent[]>;
-    allReposts: Record<string, ExtendedEvent[]>;
     setMetadata: React.Dispatch<React.SetStateAction<Record<string, Metadata>>>;
   }
   
@@ -26,9 +23,6 @@ interface ThreadedReplyProps {
     nostrExists,
     keyValue,
     metadata,
-    allReactions,
-    allReplies,
-    allReposts,
     setMetadata
   }) => {
     const nestedReplies = useMemo(() => {
@@ -77,7 +71,6 @@ interface ThreadedReplyProps {
             key={nestedReply.id}
             reply={{
               ...nestedReply,
-              reactions: allReactions[nestedReply.id] || [],
               replies: nestedReply.replies,
               hashtags: nestedReply.hashtags
             } as Reply}
@@ -87,9 +80,6 @@ interface ThreadedReplyProps {
             nostrExists={nostrExists}
             keyValue={keyValue}
             metadata={metadata}
-            allReactions={allReactions}
-            allReplies={allReplies}
-            allReposts={allReposts}
             setMetadata={setMetadata}
           />
         ))}
