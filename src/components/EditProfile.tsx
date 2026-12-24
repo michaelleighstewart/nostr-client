@@ -5,7 +5,6 @@ import { UploadError, uploadFile } from "../utils/helperFunctions";
 import { useState, useEffect, useRef } from "react";
 import Loading from "./Loading";
 import { showCustomToast } from "./CustomToast";
-import { queueBatchJob } from "../utils/apiConstants";
 import { getUserPublicKey } from "../utils/profileUtils";
 import { setMetadataToCache } from "../utils/cachingUtils";
 
@@ -100,7 +99,6 @@ const EditProfile : React.FC<EditProfileProps> = (props: EditProfileProps) => {
             await publishEvent(props.pool, signedEvent);
             setExistingProfile(profile);
             setMetadataToCache(signedEvent.pubkey, profile);
-            queueBatchJob('user_metadata_processor', { pubkeys: [signedEvent.pubkey] });
 
             showCustomToast("Profile updated successfully!");
         } catch (error) {

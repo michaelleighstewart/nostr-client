@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { SimplePool } from 'nostr-tools';
-import Loading from './Loading';
-import { AlgorithmSettings, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
-import { showCustomToast } from "./CustomToast";
-import { getUserPublicKey } from '../utils/profileUtils';
 import { PlusCircleIcon } from '@heroicons/react/24/outline';
+import Loading from './Loading';
+import { AlgorithmSettings, deleteAlgorithm, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
+import { showCustomToast } from './CustomToast';
+import { getUserPublicKey } from '../utils/profileUtils';
 
 interface BYOAlgorithmProps {
   keyValue: string;
@@ -12,203 +12,161 @@ interface BYOAlgorithmProps {
   nostrExists: boolean | null;
 }
 
+const NEW_ALGORITHM: AlgorithmSettings = {
+  algoId: 'new',
+  name: '',
+  byoDegrees: 1,
+  byoPosts: true,
+  byoReposts: true,
+  byoReplies: true,
+  basedOn: 'Following',
+};
+
+const INCLUDES = [
+  { key: 'byoPosts', label: 'Posts' },
+  { key: 'byoReposts', label: 'Reposts' },
+  { key: 'byoReplies', label: 'Replies' },
+] as const;
+
 const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) => {
-  const [loading, setLoading] = useState(true);
   const [userPublicKey, setUserPublicKey] = useState<string | null>(null);
+  const [error, setError] = useState(false);
   const [algorithms, setAlgorithms] = useState<AlgorithmSettings[]>([]);
-  const [selectedAlgorithm, setSelectedAlgorithm] = useState<string | null>(null);
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [isCreatingNew, setIsCreatingNew] = useState(false);
+  // The algorithm being edited. Nothing is stored until it is saved.
+  const [draft, setDraft] = useState<AlgorithmSettings | null>(null);
 
   useEffect(() => {
-    const fetchUserPublicKey = async () => {
-      const pubkey = await getUserPublicKey(nostrExists ?? false, keyValue);
-      setUserPublicKey(pubkey)
-      setLoading(false);
-    };
-
-    fetchUserPublicKey();
+    getUserPublicKey(nostrExists ?? false, keyValue)
+      .then(pubkey => {
+        const saved = getAlgorithms(pubkey);
+        setAlgorithms(saved);
+        setDraft(saved[0] ?? null);
+        setUserPublicKey(pubkey);
+      })
+      .catch(err => {
+        console.error('Error loading algorithms:', err);
+        setError(true);
+      });
   }, [nostrExists, keyValue]);
 
-  useEffect(() => {
-    if (!userPublicKey) return;
-    const saved = getAlgorithms(userPublicKey);
-    setAlgorithms(saved);
-    setSelectedAlgorithm(saved[0]?.algoId ?? null);
-  }, [userPublicKey]);
+  if (error) {
+    return <div className="card p-8 mt-4 text-center text-red-400 text-sm">Couldn't load your algorithms. Please refresh to try again.</div>;
+  }
+  if (!userPublicKey) {
+    return <Loading vCentered={false} />;
+  }
 
-  const handleSettingChange = (setting: keyof AlgorithmSettings, value: number | boolean | string) => {
-    if (isCreatingNew) {
-      setAlgorithms(prevAlgorithms => [
-        ...prevAlgorithms.slice(0, -1),
-        { ...prevAlgorithms[prevAlgorithms.length - 1], [setting]: value }
-      ]);
-    } else {
-      setAlgorithms(prevAlgorithms => 
-        prevAlgorithms.map(algo => 
-          algo.algoId === selectedAlgorithm ? { ...algo, [setting]: value } : algo
-        )
-      );
-    }
-    if (setting === 'name') {
-      setNameError(value ? null : 'Algorithm name is required');
-    }
-  };
+  const isNew = draft?.algoId === 'new';
+  const includesNothing = !!draft && !INCLUDES.some(({ key }) => draft[key]);
+  const update = (changes: Partial<AlgorithmSettings>) => setDraft(prev => prev && { ...prev, ...changes });
 
-  const handleSaveSettings = () => {
-    if (!userPublicKey) return;
-  
-    const algorithmToSave = isCreatingNew ? algorithms[algorithms.length - 1] : algorithms.find(algo => algo.algoId === selectedAlgorithm);
-    if (!algorithmToSave) return;
-  
-    if (!algorithmToSave.name.trim()) {
-      setNameError('Algorithm name is required');
-      return;
-    }
-  
+  const handleSave = () => {
+    if (!draft) return;
     try {
-      const saved = saveAlgorithm(userPublicKey, algorithmToSave);
+      const saved = saveAlgorithm(userPublicKey, { ...draft, name: draft.name.trim() });
       setAlgorithms(getAlgorithms(userPublicKey));
-      setSelectedAlgorithm(saved.algoId);
-      setIsCreatingNew(false);
-      showCustomToast('Algorithm saved successfully!', 'success');
-    } catch (error) {
-      console.error('Error saving algorithm:', error);
+      setDraft(saved);
+      showCustomToast('Algorithm saved. Choose it at the top of your feed.', 'success');
+    } catch (err) {
+      console.error('Error saving algorithm:', err);
       showCustomToast('Failed to save algorithm. Please try again.', 'error');
     }
   };
 
-  const handleCancel = () => {
-    setIsCreatingNew(false);
-    setAlgorithms(prevAlgorithms => prevAlgorithms.filter(algo => algo.algoId !== 'new'));
-    setSelectedAlgorithm(algorithms[0]?.algoId || null);
+  const handleDelete = () => {
+    if (!draft || !window.confirm(`Delete "${draft.name}"?`)) return;
+    deleteAlgorithm(userPublicKey, draft.algoId);
+    const remaining = getAlgorithms(userPublicKey);
+    setAlgorithms(remaining);
+    setDraft(remaining[0] ?? null);
   };
 
-  const handleAddNew = () => {
-    const newAlgorithm: AlgorithmSettings = {
-      algoId: 'new',
-      name: '',
-      byoDegrees: 1,
-      byoPosts: true,
-      byoReposts: true,
-      byoReplies: true,
-      basedOn: 'Following',
-    };
-    setSelectedAlgorithm(null);
-    setIsCreatingNew(true);
-    setAlgorithms(prevAlgorithms => [...prevAlgorithms, newAlgorithm]);
-  };
-
-  if (loading) {
-    return <Loading vCentered={false} />;
+  if (!draft) {
+    return (
+      <div className="card p-8 mt-4 text-center max-w-2xl mx-auto">
+        <p className="text-sm text-gray-400 mb-4">Build your own feed: choose whose notes you see and what kind.</p>
+        <button className="btn-primary" onClick={() => setDraft(NEW_ALGORITHM)}>Create an algorithm</button>
+      </div>
+    );
   }
-
-  const currentAlgorithm = isCreatingNew 
-  ? algorithms[algorithms.length - 1] 
-  : (selectedAlgorithm 
-    ? algorithms.find(algo => algo.algoId === selectedAlgorithm) 
-    : algorithms[0]) || { name: '', byoDegrees: 1, byoPosts: true, byoReposts: true, byoReplies: false, basedOn: 'Following' };
 
   return (
     <div className="pt-4 pb-20 md:pb-8 px-4 max-w-2xl mx-auto">
-      {!isCreatingNew && (
-      <div className="mb-4">
-        <label className="block text-sm font-medium mb-2">Select Algorithm</label>
-        <div className="flex items-center space-x-2">
-          <select
-            value={selectedAlgorithm || ''}
-            onChange={(e) => setSelectedAlgorithm(e.target.value)}
-            className={`input-field flex-grow ${algorithms.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-            disabled={algorithms.length === 0}
-          >
-            {algorithms.length === 0 ? (
-              <option value="">No algorithms available</option>
-            ) : (
-              algorithms.filter(algo => algo.algoId !== 'new').map(algo => (
-                <option key={algo.algoId} value={algo.algoId}>{algo.name || 'Unnamed Algorithm'}</option>
-              ))
-            )}
-          </select>
-          <PlusCircleIcon
-            onClick={handleAddNew}
-            className="h-6 w-6 text-violet-500 cursor-pointer hover:text-white transition duration-200"
-            title="Create New Algorithm"
-          />
-        </div>
-      </div>
-    )}
-      {(algorithms.length > 0 || isCreatingNew) && (
-        <div className="space-y-6">
-          <div className="py-2">
-            <label className="block text-sm font-medium mb-2">Algorithm Name*</label>
-            <input
-              type="text"
-              value={currentAlgorithm.name}
-              onChange={(e) => handleSettingChange('name', e.target.value)}
-              className={`input-field ${nameError ? 'border-red-500' : ''}`}
-              placeholder="Enter algorithm name"
-            />
-            {nameError && <p className="text-red-500 text-sm mt-1">{nameError}</p>}
-          </div>
-          <div className="py-2">
-            <label className="block text-sm font-medium mb-2">Based On</label>
+      {!isNew && (
+        <div className="mb-4">
+          <label htmlFor="algorithm" className="block text-sm font-medium mb-2">Select Algorithm</label>
+          <div className="flex items-center space-x-2">
             <select
-              value={currentAlgorithm.basedOn}
-              onChange={(e) => handleSettingChange('basedOn', e.target.value)}
-              className="input-field"
+              id="algorithm"
+              value={draft.algoId}
+              onChange={e => setDraft(algorithms.find(a => a.algoId === e.target.value) ?? null)}
+              className="input-field flex-grow"
             >
-              <option value="Following">Following</option>
-            </select>
-          </div>
-          <div className="py-2">
-            <label className="block text-sm font-medium mb-2">Degrees of Separation</label>
-            <input
-              type="number"
-              min="1"
-              max="2"
-              value={currentAlgorithm.byoDegrees}
-              onChange={(e) => handleSettingChange('byoDegrees', parseInt(e.target.value))}
-              className="input-field"
-            />
-          </div>
-          <div className="card p-8 relative">
-            <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">Include</span>
-            <div className="space-y-2">
-              {['byoPosts', 'byoReposts', 'byoReplies'].map((setting) => (
-                <div key={setting} className="flex items-center">
-                  <input
-                    type="checkbox"
-                    id={setting}
-                    checked={!!(currentAlgorithm as AlgorithmSettings)[setting as keyof AlgorithmSettings]}
-                    onChange={(e) => handleSettingChange(setting as keyof AlgorithmSettings, e.target.checked)}
-                    className="mr-2"
-                  />
-                  <label htmlFor={setting} className="text-sm font-medium">
-                    {setting.slice(3)}
-                  </label>
-                </div>
+              {algorithms.map(algo => (
+                <option key={algo.algoId} value={algo.algoId}>{algo.name || 'Unnamed Algorithm'}</option>
               ))}
-            </div>
-          </div>
-          <div className="flex space-x-4 pt-4">
-            <button
-              onClick={handleSaveSettings}
-              className="btn-primary flex-1 mr-2"
-              disabled={!currentAlgorithm.name?.trim()}
-            >
-              {isCreatingNew ? 'Create Algorithm' : 'Update Algorithm'}
+            </select>
+            <button onClick={() => setDraft(NEW_ALGORITHM)} title="Create New Algorithm" aria-label="Create New Algorithm">
+              <PlusCircleIcon className="h-6 w-6 text-violet-500 hover:text-white transition duration-200" />
             </button>
-            {isCreatingNew && (
-              <button
-                onClick={handleCancel}
-                className="btn-secondary flex-1"
-              >
-                Cancel
-              </button>
-            )}
           </div>
         </div>
       )}
+      <div className="space-y-6">
+        <div className="py-2">
+          <label htmlFor="name" className="block text-sm font-medium mb-2">Algorithm Name*</label>
+          <input
+            id="name"
+            type="text"
+            value={draft.name}
+            onChange={e => update({ name: e.target.value })}
+            className="input-field"
+            placeholder="Enter algorithm name"
+          />
+        </div>
+        <div className="py-2">
+          <label htmlFor="degrees" className="block text-sm font-medium mb-2">Show notes from</label>
+          <select
+            id="degrees"
+            value={draft.byoDegrees >= 2 ? 2 : 1}
+            onChange={e => update({ byoDegrees: Number(e.target.value) })}
+            className="input-field"
+          >
+            <option value={1}>People I follow</option>
+            <option value={2}>People I follow, and the people they follow most</option>
+          </select>
+        </div>
+        <div className="card p-8 relative">
+          <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">Include</span>
+          <div className="space-y-2">
+            {INCLUDES.map(({ key, label }) => (
+              <div key={key} className="flex items-center">
+                <input
+                  type="checkbox"
+                  id={key}
+                  checked={draft[key]}
+                  onChange={e => update({ [key]: e.target.checked })}
+                  className="mr-2"
+                />
+                <label htmlFor={key} className="text-sm font-medium">{label}</label>
+              </div>
+            ))}
+          </div>
+          {includesNothing && <p className="text-red-500 text-sm mt-3">Choose at least one</p>}
+        </div>
+        <div className="flex space-x-4 pt-4">
+          <button
+            onClick={handleSave}
+            className="btn-primary flex-1 disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={!draft.name.trim() || includesNothing}
+          >
+            {isNew ? 'Create Algorithm' : 'Update Algorithm'}
+          </button>
+          {isNew
+            ? <button onClick={() => setDraft(algorithms[0] ?? null)} className="btn-secondary flex-1">Cancel</button>
+            : <button onClick={handleDelete} className="btn-secondary flex-1">Delete</button>}
+        </div>
+      </div>
     </div>
   );
 };

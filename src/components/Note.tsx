@@ -11,8 +11,6 @@ import { showCustomToast } from './CustomToast';
 import { Helmet } from 'react-helmet-async';
 import { fetchMetadataReactionsAndReplies } from '../utils/noteUtils';
 import ThreadedReply from "./ThreadedReply";
-import FaviconIcon from './FaviconIcon';
-import { API_URLS, HAS_API } from '../utils/apiConstants';
 
 interface PostProps {
   pool: SimplePool | null;
@@ -60,7 +58,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const [allReposts, setAllReposts] = useState<Record<string, ExtendedEvent[]>>({});
   const [allRepliesNew, setAllRepliesNew] = useState<Record<string, Reply>>({});
   const [threadedReplies, setThreadedReplies] = useState<Record<string, Reply>>({});
-  const [isGeneratingReply, setIsGeneratingReply] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isPoolReady = useRelaysReady(pool);
   const [event, setEvent] = useState<ExtendedEvent | null>(null);
@@ -170,45 +167,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   }, [id, pool, isPoolReady]);
 
 
-
-  const handleGenerateReply = async () => {
-    if (isGeneratingReply || !post) return;
-    setIsGeneratingReply(true);
-    try {
-      const response = await fetch(`${API_URLS.API_URL}llama`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          prompt: `Please write a reply to the following social media post: "${post.content}". 
-          Make it concise and exactly how it would appear on the platform. 
-          Please also leave out any reference to it being a sample, I want the text only.`
-        }),
-      });
-  
-      if (!response.ok) {
-        throw new Error('Failed to generate reply');
-      }
-  
-      const data = await response.json();
-      const generatedReply = data.response.replace(/^["']|["']$/g, '');
-      setReplyContent(generatedReply);
-      
-      // Resize the textarea after setting the content
-      setTimeout(() => {
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
-          textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-        }
-      }, 0);
-    } catch (error) {
-      console.error('Error generating reply:', error);
-      showCustomToast('Failed to generate reply. Please try again.', 'error');
-    } finally {
-      setIsGeneratingReply(false);
-    }
-  };
 
   useEffect(() => {
     if (!allRepliesNew || Object.keys(allRepliesNew).length === 0) return;
@@ -382,19 +340,12 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         />
         <div className="flex items-center space-x-2 mt-2">
           <button 
-            className={`btn-primary mr-2 ${(!replyContent.trim() || isGeneratingReply) ? 'opacity-50 cursor-not-allowed' : ''}`}
+            className={`btn-primary mr-2 ${!replyContent.trim() ? 'opacity-50 cursor-not-allowed' : ''}`}
             onClick={handleReply}
-            disabled={!replyContent.trim() || isGeneratingReply}
+            disabled={!replyContent.trim()}
           >
             {'Reply'}
           </button>
-          {HAS_API && (<button 
-            className={`btn-ghost flex items-center justify-center ${isGeneratingReply ? 'opacity-50 cursor-not-allowed' : ''}`}
-            onClick={handleGenerateReply}
-            disabled={isGeneratingReply}
-          >
-            {isGeneratingReply ? <Loading vCentered={false} tiny={true} /> : <FaviconIcon className="h-5 w-5 cursor-pointer" />}
-          </button>)}
         </div>
       </div>
       <h2 className="text-xl font-bold mt-6 mb-4">Replies</h2>

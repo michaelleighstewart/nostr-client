@@ -16,7 +16,6 @@ import Search from "./components/Search";
 import NavBar from "./components/NavBar";
 import BYOAlgorithm from "./components/BYOAlgorithm";
 import SocialGraph from './components/SocialGraph';
-import { getPublicKey } from "nostr-tools";
 import { useState, useEffect, useMemo, useCallback } from "react";
 
 import { QueuedPool } from './utils/relayPool';
@@ -25,9 +24,7 @@ import { safeSetItem } from './utils/cachingUtils';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import Loading from './components/Loading';
-import { bech32Decoder, validatePrivateKey } from './utils/helperFunctions';
-import { HAS_API, queueBatchJob } from './utils/apiConstants';
-import PodcastRequests from './components/PodcastRequests';
+import { validatePrivateKey } from './utils/helperFunctions';
 import { HelmetProvider } from 'react-helmet-async';
 import DefaultHelmet from './components/DefaultHelmet';
 
@@ -39,7 +36,6 @@ function App() {
   const handleSetKey = useCallback((value: string) => {
     if (validatePrivateKey(value)) {
       safeSetItem('privateKey', value);
-      queueBatchJob('trending_topics_processor', { npub: getPublicKey(bech32Decoder('nsec', value)) });
     }
     setKey(value);
   }, []);
@@ -88,7 +84,6 @@ function App() {
               <Route path="profile/:npub/following" element={<Following pool={pool} />} />
               <Route path="notifications" element={requireLogin(<Notifications keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="social-graph" element={requireLogin(<SocialGraph keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
-              {HAS_API && <Route path="/podcasts" element={requireLogin(<PodcastRequests keyValue={key} pool={pool} nostrExists={nostrExists} />)} />}
               <Route path="messages" element={requireLogin(<Messages keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="generate-key" element={<GenerateKey isLoggedIn={isLoggedIn} setKeyValue={handleSetKey} keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="people-to-follow" element={requireLogin(<PeopleToFollow keyValue={key} pool={pool} nostrExists={nostrExists} />)} />

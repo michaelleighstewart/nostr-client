@@ -39,7 +39,7 @@ const NotesList = React.memo(({ notes, metadata, pool, nostrExists, keyValue, in
     if (!initialLoadComplete || visibleNotes.length === 0) {
         return (
             <div className="card p-8 text-center">
-                <p className="text-sm text-gray-500">Waiting for recent notes...</p>
+                <p className="text-sm text-gray-500">{initialLoadComplete && notes.length === 0 ? 'No notes from the past week' : 'Waiting for recent notes...'}</p>
             </div>
         )
     }

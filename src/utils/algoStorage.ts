@@ -27,3 +27,8 @@ export function saveAlgorithm(pubkey: string, algorithm: AlgorithmSettings): Alg
   }
   return saved;
 }
+
+
+export function deleteAlgorithm(pubkey: string, algoId: string): void {
+  safeSetItem(storageKey(pubkey), JSON.stringify(getAlgorithms(pubkey).filter(a => a.algoId !== algoId)));
+}

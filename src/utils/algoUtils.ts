@@ -1,73 +1,34 @@
-import { Event, SimplePool } from "nostr-tools";
-import { RELAYS } from "./constants";
-import { getFollowedPubkeys } from "./profileUtils";
+import { Filter, SimplePool } from 'nostr-tools';
+import { AlgorithmSettings } from './algoStorage';
+import { Connection, getSecondDegree } from './followGraph';
 
-// Second-degree networks run to tens of thousands of people, more than relays will search
-const MAX_AUTHORS = 1000;
-
-interface BYOAlgo {
-    byoDegrees: number;
-    byoPosts: boolean;
-    byoReposts: boolean;
-    byoReplies: boolean;
+export interface FeedSource {
+  authors: string[];
+  /** Second-degree people in `authors`, and who connects them to the user */
+  connections: Connection[];
 }
 
-interface FollowingStructure {
-    id: string;
-    following: string[];
+/** Whose notes the feed is made of. Only needs working out once per algorithm. */
+export async function getFeedSource(
+  pool: SimplePool, algorithm: AlgorithmSettings | null, pubkey: string, following: string[]
+): Promise<FeedSource> {
+  if (!algorithm || algorithm.byoDegrees < 2) return { authors: following, connections: [] };
+  const connections = await getSecondDegree(pool, pubkey, following);
+  return { authors: [...following, ...connections.map(c => c.pubkey)], connections };
 }
 
-interface FilterAndFollowing {
-    filter: any;
-    followingStructure: FollowingStructure[];
+export function buildFeedFilter(
+  algorithm: AlgorithmSettings | null, authors: string[], since: number, until: number
+): Filter {
+  const kinds = [5]; // deletions
+  if (!algorithm || algorithm.byoPosts || algorithm.byoReplies) kinds.push(1);
+  if (!algorithm || algorithm.byoReposts) kinds.push(6);
+  // Relays can't tell posts from replies, so ask for extra when one will be thrown away
+  const discardsSome = !!algorithm && algorithm.byoPosts !== algorithm.byoReplies;
+  return { kinds, authors, since, until, limit: discardsSome ? 30 : 5 };
 }
 
-export async function constructFilterFromBYOAlgo(byoAlgo: BYOAlgo | null, followers: string[], since: number,
-    until: number, pool: SimplePool
-): Promise<FilterAndFollowing> {
-    const filter: any = {
-        kinds: [],
-        authors: followers,
-        limit: 5,
-        since,
-        until
-    };
-
-    if (!byoAlgo) {
-        filter.kinds = [1, 5, 6];
-        return { filter, followingStructure: [] };
-    }
-
-    if (byoAlgo.byoPosts) filter.kinds.push(1);
-    if (byoAlgo.byoReposts) filter.kinds.push(6);
-    if (byoAlgo.byoReplies) filter.kinds.push(1);
-    filter.kinds.push(5);
-
-    if (filter.kinds.length === 0) filter.kinds.push(1);
-
-    const followingStructure: FollowingStructure[] = [];
-
-    if (byoAlgo.byoDegrees > 1) {
-        const allFollowers = new Set(followers);
-        const newest = new Map<string, Event>();
-        const chunks: string[][] = [];
-        for (let i = 0; i < followers.length; i += 50) chunks.push(followers.slice(i, i + 50));
-
-        const events = (await Promise.all(
-            chunks.map(chunk => pool.querySync(RELAYS, { kinds: [3], authors: chunk }))
-        )).flat();
-        events.forEach(event => {
-            const existing = newest.get(event.pubkey);
-            if (!existing || event.created_at > existing.created_at) newest.set(event.pubkey, event);
-        });
-        newest.forEach((event, id) => {
-            const following = getFollowedPubkeys(event);
-            followingStructure.push({ id, following });
-            following.forEach(f => allFollowers.add(f));
-        });
-
-        filter.authors = Array.from(allFollowers).slice(0, MAX_AUTHORS);
-    }
-
-    return { filter, followingStructure };
+/** NIP-10: a reply has an `e` tag that isn't just a mention. */
+export function isReply(tags: string[][]): boolean {
+  return tags.some(tag => tag[0] === 'e' && tag[3] !== 'mention');
 }

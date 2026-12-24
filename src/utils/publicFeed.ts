@@ -10,9 +10,14 @@ import { getFollowedPubkeys } from './profileUtils';
 export const FEED_CURATORS: string[] = [
   '82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2', // jack
   '3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d', // fiatjaf
-  '32e1827635450ebb3c5a7d12c1f8e7b2b514439ac10a67eef3d9fd9c5c68e245', // jb55
+  'aaa86458216f69b327de7bf0ad148d2dac94d51acc861e9add82008524f1e222', // jb55 (key listed on jb55.com)
   '04c915daefee38317fa734444acee390a8269fe5810b2241e5e6dd343dfbecc9', // ODELL
 ];
+
+/** Never shown to signed-out visitors, whoever follows them. */
+const BLOCKED = new Set([
+  '32e1827635450ebb3c5a7d12c1f8e7b2b514439ac10a67eef3d9fd9c5c68e245', // jb55's old key, reported compromised
+]);
 
 // One stray follow shouldn't be enough to reach the public feed
 const MIN_CURATOR_FOLLOWS = 2;
@@ -49,7 +54,7 @@ export async function getPublicFeedAuthors(pool: SimplePool): Promise<string[]> 
 
   const needed = Math.min(MIN_CURATOR_FOLLOWS, FEED_CURATORS.length);
   const followed = [...followCounts]
-    .filter(([, count]) => count >= needed)
+    .filter(([pubkey, count]) => count >= needed && !BLOCKED.has(pubkey))
     .sort((a, b) => b[1] - a[1])
     .map(([pubkey]) => pubkey);
   const authors = [...new Set([...FEED_CURATORS, ...followed])].slice(0, MAX_AUTHORS);

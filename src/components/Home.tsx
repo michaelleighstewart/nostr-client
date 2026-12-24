@@ -3,7 +3,6 @@ import '../App.css';
 import { nip19, SimplePool } from "nostr-tools";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import NotesList from "./NotesList";
-import { useDebounce } from "use-debounce";
 import { UploadError, uploadFile, sendMessage } from "../utils/helperFunctions";
 import { ExtendedEvent, Metadata, User } from "../utils/interfaces";
 import Loading from "./Loading";
@@ -15,11 +14,14 @@ import { PhotoIcon, VideoCameraIcon } from '@heroicons/react/24/solid';
 import NoteCard from "./NoteCard";
 import { Helmet } from 'react-helmet-async';
 import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache } from '../utils/cachingUtils';
-import { debounce } from 'lodash';
 import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
-import { constructFilterFromBYOAlgo } from '../utils/algoUtils';
+import { FeedSource, buildFeedFilter, getFeedSource } from '../utils/algoUtils';
 import { loadMetadata } from '../utils/metadataLoader';
 import { getPublicFeedAuthors } from '../utils/publicFeed';
+
+// How far back to look, in seconds, widening until there is enough to show
+const TIME_RANGES = [[0, 3600], [3600, 21600], [21600, 86400], [86400, 604800]];
+const NOTES_PER_LOAD = 5;
 
 interface HomeProps {
   keyValue: string;
@@ -29,17 +31,12 @@ interface HomeProps {
 
 const Home : React.FC<HomeProps> = (props: HomeProps) => {
     const [streamedEvents, setStreamedEvents] = useState<ExtendedEvent[]>([]);
-    const [eventsImmediate, _setEvents] = useState<ExtendedEvent[]>([]);
-    const [events] = useDebounce(eventsImmediate, 15);
-    const [repostEvents, _setRepostEvents] = useState<ExtendedEvent[]>([]);
-    const [replyEvents, _setReplyEvents] = useState<ExtendedEvent[]>([]);
     const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [posting, setPosting] = useState(false);
     const [message, setMessage] = useState('');
-    const [_lastFetchedTimestamp, setLastFetchedTimestamp] = useState<number>(Math.floor(Date.now() / 1000));
     const [initialLoadComplete, setInitialLoadComplete] = useState(false);
     const [showOstrich, setShowOstrich] = useState(false);
     const [deletedNoteIds, setDeletedNoteIds] = useState<Set<string>>(new Set());
@@ -50,16 +47,17 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     const videoInputRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const [followers, setFollowers] = useState<string[]>([]);
-    const [_hasNotes, setHasNotes] = useState(false);
     const [byoAlgo, setByoAlgo] = useState<AlgorithmSettings[]>([]);
     const [selectedAlgorithm, setSelectedAlgorithm] = useState<AlgorithmSettings | null>(null);
     const isLoggedIn = useMemo(() => props.nostrExists || !!props.keyValue, [props.nostrExists, props.keyValue]);
     const keyValueRef = useRef<string | null>(props.keyValue);
-    const [followingStructure, setFollowingStructure] = useState<any>(null);
-    const initialLoadRef = useRef(false);
+    const [connections, setConnections] = useState<Map<string, string>>(new Map());
+    // What the feed on screen was built from, so Load More continues the same feed
+    const feedRef = useRef<FeedSource & { algorithm: AlgorithmSettings | null }>();
+    // Goes up with each load, so results from a feed the user has left are dropped
+    const loadIdRef = useRef(0);
     const isPoolReady = useRelaysReady(props.pool);
 
-    const hasFetchedRef = useRef(false);
 
     const batchFetchMetadata = useCallback((pubkeys: string[]) => {
       if (!props.pool) return;
@@ -79,164 +77,99 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     }, [props.pool, isLoggedIn]);
 
     const calculateConnectionInfo = useCallback((notePubkey: string) => {
-      if (followers.includes(notePubkey)) {
-        return { degree: 1 };
-      } else if (followingStructure) {
-        const secondDegreeConnection = followingStructure.find((fs: { following: string | string[]; }) => fs.following.includes(notePubkey));
-        if (secondDegreeConnection) {
-          const connectedThroughPubkey = secondDegreeConnection.id;
-          return {
-            degree: 2,
-            connectedThrough: {
-              name: metadata[connectedThroughPubkey]?.name || nip19.npubEncode(connectedThroughPubkey),
-              picture: metadata[connectedThroughPubkey]?.picture || ''
-            }
-          };
+      if (followers.includes(notePubkey)) return { degree: 1 };
+      const via = connections.get(notePubkey);
+      if (!via) return null;
+      return {
+        degree: 2,
+        connectedThrough: {
+          name: metadata[via]?.name || `${nip19.npubEncode(via).slice(0, 12)}...`,
+          picture: metadata[via]?.picture || ''
         }
-      }
-      return null;
-    }, [followers, followingStructure, metadata]);
+      };
+    }, [followers, connections, metadata]);
 
-    useEffect(() => {
-      if (!followingStructure || !props.pool) return;
-      const connectorPubkeys = followingStructure
-        .map((fs: { id: string }) => fs.id)
-        .filter((pk: string) => !metadata[pk]);
-      if (connectorPubkeys.length > 0) {
-        batchFetchMetadata(connectorPubkeys);
-      }
-    }, [followingStructure, props.pool, batchFetchMetadata]);
+    const loadFeedMetadata = useCallback((notes: ExtendedEvent[], via: Map<string, string>) => {
+      batchFetchMetadata([...new Set(notes.flatMap(note =>
+        [note.pubkey, note.repostedEvent?.pubkey, note.repliedEvent?.pubkey, note.rootEvent?.pubkey, via.get(note.pubkey)]
+          .filter((pk): pk is string => !!pk)))]);
+    }, [batchFetchMetadata]);
 
-    const handleEventReceived = useCallback(async (event: ExtendedEvent) => {
-      setStreamedEvents(prev => {
-        if (prev.some(e => e.id === event.id)) {
-          return prev;
-        }
-        setLoading(false);
-        const newEvents = [event, ...prev].sort((a, b) => b.created_at - a.created_at);
-        const algoId = selectedAlgorithm?.algoId || null;
-        cacheNotes(newEvents, algoId);
-        return newEvents;
-      });
-      
-      setHasNotes(true);
-      const pubkeysToFetch = [event.pubkey];
-      if (event.repostedEvent) {
-        pubkeysToFetch.push(event.repostedEvent.pubkey);
-      } else if (event.repliedEvent) {
-        pubkeysToFetch.push(event.repliedEvent.pubkey);
-      }
-      
-      batchFetchMetadata(pubkeysToFetch);
-  }, [props.pool, isLoggedIn, batchFetchMetadata]);
-
-
-    const fetchFollowingAndData = useCallback(async (algorithm?: AlgorithmSettings) => {
+    /** Loads the feed. Pass null for the plain following feed; omit to reload the current one. */
+    const fetchFollowingAndData = useCallback(async (algorithm?: AlgorithmSettings | null) => {
       if (!props.pool || !isPoolReady) return;
+      const loadId = ++loadIdRef.current;
+      const isCurrent = () => loadId === loadIdRef.current;
       setLoading(true);
+      setLoadingMore(false);
 
-        try {
-          let newFollowing: string[] = [];
-          let activeAlgorithm: AlgorithmSettings | null = algorithm ?? selectedAlgorithm;
-          if (isLoggedIn) {
-            const pk = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
-            setUserPublicKey(pk);
-            const algorithms = getAlgorithms(pk);
-            setByoAlgo(algorithms);
-            activeAlgorithm ??= algorithms[0] ?? null;
-            setSelectedAlgorithm(activeAlgorithm);
-            newFollowing = await getFollowing(props.pool, true, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
-            setFollowers(newFollowing);
-          }
+      try {
+        let activeAlgorithm = algorithm === undefined ? feedRef.current?.algorithm : algorithm;
+        let source: FeedSource;
+        if (isLoggedIn) {
+          const pk = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
+          const algorithms = getAlgorithms(pk);
+          if (activeAlgorithm === undefined) activeAlgorithm = algorithms[0] ?? null;
+          if (!isCurrent()) return;
+          setByoAlgo(algorithms);
+          setSelectedAlgorithm(activeAlgorithm);
+          const following = await getFollowing(props.pool, true, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
+          source = await getFeedSource(props.pool, activeAlgorithm, pk, following);
+          if (!isCurrent()) return;
+          setFollowers(following);
+        } else {
+          activeAlgorithm = null;
+          source = { authors: await getPublicFeedAuthors(props.pool), connections: [] };
+          if (!isCurrent()) return;
+        }
+        feedRef.current = { ...source, algorithm: activeAlgorithm };
+        const via = new Map(source.connections.map(c => [c.pubkey, c.via]));
+        setConnections(via);
 
-          const publicAuthors = isLoggedIn ? [] : await getPublicFeedAuthors(props.pool);
-
-          const timeRanges = [
-            { name: '1 hour', start: 0, end: 3600 },
-            { name: '6 hours', start: 3600, end: 21600 },
-            { name: '24 hours', start: 21600, end: 86400 },
-            { name: '1 week', start: 86400, end: 604800 }
-          ];
-          
-          let allFetchedEvents: ExtendedEvent[] = [];
-          const now = Math.floor(Date.now() / 1000);
-          
-          for (const range of timeRanges) {
-            if (allFetchedEvents.length >= 5) break;
-            const since = now - range.end;
-            const until = now - range.start;
-            let filterObj = isLoggedIn
-              ? await constructFilterFromBYOAlgo(activeAlgorithm, newFollowing, since, until, props.pool)
-              : { filter: {kinds: [1], authors: publicAuthors, limit: 5, since: since, until: until}, followingStructure: [] };
-            setFollowingStructure(filterObj.followingStructure);
-            const newEvents = await fetchData(props.pool, since, false, until, isLoggedIn, props.nostrExists ?? false, keyValueRef.current,
-              setLoading, setLoadingMore, setError, () => {}, streamedEvents, repostEvents, replyEvents, setLastFetchedTimestamp, setDeletedNoteIds, 
-              setUserPublicKey, setInitialLoadComplete, filterObj.filter, handleEventReceived, activeAlgorithm, range.name === '1 hour');
-            allFetchedEvents.push(...(newEvents ?? []));
-            //if (allFetchedEvents.length >= 5) break;
-              setStreamedEvents(prevEvents => {
-                if (!newEvents) return prevEvents;
-                const uniqueEvents = Array.from(new Set([...prevEvents, ...newEvents].map(event => event.id)))
-                    .map(id => [...prevEvents, ...newEvents].find(event => event.id === id))
-                    .filter((event): event is ExtendedEvent => event !== undefined);
-                return uniqueEvents.sort((a, b) => b.created_at - a.created_at);
-            });
-
-            if (range.name !== "1 hour") {
-              allFetchedEvents.push(...(newEvents ?? []));
-              const pubkeysToFetch = (newEvents ?? []).flatMap(event => {
-                const pubkeys = [event.pubkey];
-                if (event.repostedEvent) pubkeys.push(event.repostedEvent.pubkey);
-                if (event.repliedEvent) pubkeys.push(event.repliedEvent.pubkey);
-                if (event.rootEvent) pubkeys.push(event.rootEvent.pubkey);
-                return pubkeys;
-              });
-              for (const event of newEvents ?? []) {
-                if (props.pool) {
-                  const repliesToFetch = [];
-                  if (event.repliedEvent) repliesToFetch.push(event.repliedEvent);
-                  if (event.rootEvent) repliesToFetch.push(event.rootEvent);
-                }
-                
-                if (event.repostedEvent) {
-                  pubkeysToFetch.push(event.repostedEvent.pubkey);
-                } else if (event.repliedEvent) {
-                  pubkeysToFetch.push(event.repliedEvent.pubkey);
-                }
-              }
-              
-              batchFetchMetadata(pubkeysToFetch);
-            }
-            
-            if (allFetchedEvents.length >= 5) break;
-          }
-
-          allFetchedEvents = allFetchedEvents.slice(0, 5);
-    
-          if (allFetchedEvents.length > 0) {
-            const newLastFetchedTimestamp = Math.min(...allFetchedEvents.map(event => event.created_at));
-            setLastFetchedTimestamp(newLastFetchedTimestamp);
-            setStreamedEvents(prevEvents => {
-              const newEvents = [...prevEvents, ...allFetchedEvents];
-              return newEvents
-                .filter((event, index, self) => 
-                  index === self.findIndex((e) => e.id === event.id)
-                )
-                .sort((a, b) => b.created_at - a.created_at);
-            });
-          }
+        const showNotes = (notes: ExtendedEvent[]) => {
+          if (!isCurrent() || notes.length === 0) return;
+          setStreamedEvents(prev => {
+            const known = new Set(prev.map(note => note.id));
+            const merged = [...prev, ...notes.filter(note => !known.has(note.id))].sort((a, b) => b.created_at - a.created_at);
+            cacheNotes(merged, activeAlgorithm?.algoId ?? null);
+            return merged;
+          });
           setInitialLoadComplete(true);
-        } catch (error) {
-          console.error("Error fetching data:", error);
-          setError("Couldn't load your feed. Please refresh to try again.");
-        } finally {
+          loadFeedMetadata(notes, via);
+        };
+
+        const now = Math.floor(Date.now() / 1000);
+        const found = new Set<string>();
+        for (const [start, end] of TIME_RANGES) {
+          const since = now - end;
+          const until = now - start;
+          const filter = buildFeedFilter(activeAlgorithm, source.authors, since, until);
+          if (!isLoggedIn) filter.kinds = [1];
+          const notes = await fetchData(props.pool, since, false, until, isLoggedIn, props.nostrExists ?? false, keyValueRef.current,
+            () => {}, () => {}, setError, () => {}, [], [], [], () => {}, setDeletedNoteIds,
+            setUserPublicKey, () => {}, filter, note => showNotes([note]), activeAlgorithm, start === 0);
+          if (!isCurrent()) return;
+          showNotes(notes ?? []);
+          notes?.forEach(note => found.add(note.id));
+          if (found.size >= NOTES_PER_LOAD) break;
+        }
+      } catch (error) {
+        console.error("Error fetching data:", error);
+        if (isCurrent()) setError("Couldn't load your feed. Please refresh to try again.");
+      } finally {
+        if (isCurrent()) {
+          setInitialLoadComplete(true);
           setLoading(false);
         }
-    }, [props.pool,
-      isPoolReady,
-      isLoggedIn,
-      props.nostrExists,
-      selectedAlgorithm]);
+      }
+    }, [props.pool, isPoolReady, isLoggedIn, props.nostrExists, loadFeedMetadata]);
+
+    const selectFeed = (algorithm: AlgorithmSettings | null) => {
+      setSelectedAlgorithm(algorithm);
+      setStreamedEvents([]);
+      setInitialLoadComplete(false);
+      fetchFollowingAndData(algorithm);
+    };
 
     useEffect(() => {
       fetchUserMetadata(props.pool, userPublicKey ?? "", setShowOstrich, setMetadata);
@@ -250,96 +183,41 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
 
 
     useEffect(() => {
-      if (
-        props.pool && 
-        isPoolReady && 
-        isLoggedIn !== null && 
-        !initialLoadComplete && 
-        !hasFetchedRef.current
-      ) {
-        hasFetchedRef.current = true;
-        initialLoadRef.current = true;
-        const algoId = selectedAlgorithm?.algoId || null;
-        clearCachedNotesOlderThanOneDay(algoId);
-        fetchFollowingAndData();
-      }
-    }, [ props.pool,
-      isPoolReady,
-      isLoggedIn,
-      initialLoadComplete,
-      fetchFollowingAndData]);
+      // Until the extension check finishes, a signed-in user can look signed out
+      if (!props.pool || !isPoolReady || props.nostrExists === null) return;
+      clearCachedNotesOlderThanOneDay(null);
+      fetchFollowingAndData();
+    }, [props.pool, isPoolReady, props.nostrExists, fetchFollowingAndData]);
 
-
-    const debouncedLoadMore = debounce(async () => {
-      if (!props.pool) return;
+    const loadMore = async () => {
+      const feed = feedRef.current;
+      if (!props.pool || !feed || loadingMore || streamedEvents.length === 0) return;
+      const loadId = loadIdRef.current;
+      const isCurrent = () => loadId === loadIdRef.current;
       setLoadingMore(true);
-    
-      const timeRanges = [
-        { name: '1 hour', start: 0, end: 3600 },
-        { name: '6 hours', start: 3600, end: 21600 },
-        { name: '24 hours', start: 21600, end: 86400 },
-        { name: '1 week', start: 86400, end: 604800 }
-      ];
-      
-      const authors = isLoggedIn ? followers : await getPublicFeedAuthors(props.pool);
-      let allFetchedEvents: ExtendedEvent[] = [];
-      const oldestTimestamp = Math.min(...streamedEvents.map(e => e.created_at));
-      const seenEventIds = new Set(streamedEvents.map(e => e.id));
-      for (const range of timeRanges) {
-        if (allFetchedEvents.length >= 5) break;
-        const since = oldestTimestamp - range.end;
-        const until = oldestTimestamp - range.start;
-        let filter = isLoggedIn
-          ? { kinds: [1, 5, 6], since: since, until: until, authors, limit: (range.name === '1 hour' ? 10 : 5) }
-          : { kinds: [1, 5, 6], since: since, until: until, authors, limit: 5 };
-      
-        const newEvents: ExtendedEvent[] = [];
-        const handleNewEvent = (event: ExtendedEvent) => {
-          if (!seenEventIds.has(event.id)) {
-            newEvents.push(event);
-            seenEventIds.add(event.id);
-          }
-        };
-        await fetchData(props.pool, since, true, until, isLoggedIn ?? false, props.nostrExists ?? false, props.keyValue ?? "",
-          setLoading, setLoadingMore, setError, setStreamedEvents, events, repostEvents, replyEvents, setLastFetchedTimestamp, setDeletedNoteIds, setUserPublicKey, 
-          setInitialLoadComplete, filter, handleNewEvent, selectedAlgorithm, true);
-        
-        allFetchedEvents.push(...newEvents);
-        if (allFetchedEvents.length >= 5) break;
+
+      const oldest = Math.min(...streamedEvents.map(e => e.created_at));
+      const known = new Set(streamedEvents.map(e => e.id));
+      const added: ExtendedEvent[] = [];
+      for (const [start, end] of TIME_RANGES) {
+        const since = oldest - end;
+        const until = oldest - start;
+        const filter = buildFeedFilter(feed.algorithm, feed.authors, since, until);
+        await fetchData(props.pool, since, true, until, isLoggedIn, props.nostrExists ?? false, props.keyValue,
+          () => {}, () => {}, setError, () => {}, streamedEvents, [], [], () => {}, setDeletedNoteIds,
+          setUserPublicKey, () => {}, filter, note => {
+            if (known.has(note.id)) return;
+            known.add(note.id);
+            added.push(note);
+          }, feed.algorithm, true);
+        if (!isCurrent()) return;
+        if (added.length >= NOTES_PER_LOAD) break;
       }
-    
-      if (allFetchedEvents.length > 0) {
-        const newLastFetchedTimestamp = Math.min(...allFetchedEvents.map(event => event.created_at));
-        setLastFetchedTimestamp(newLastFetchedTimestamp);
-        
-        setStreamedEvents(prev => {
-          const newEvents = [...prev, ...allFetchedEvents];
-          return newEvents.sort((a, b) => b.created_at - a.created_at);
-        });
-        const pubkeysToFetch = allFetchedEvents.flatMap(event => {
-          const pubkeys = [event.pubkey];
-          if (event.repostedEvent) pubkeys.push(event.repostedEvent.pubkey);
-          if (event.repliedEvent) pubkeys.push(event.repliedEvent.pubkey);
-          if (event.rootEvent) pubkeys.push(event.rootEvent.pubkey);
-          return pubkeys;
-        });
-    
-        batchFetchMetadata(pubkeysToFetch);
-        const newRepostEvents = allFetchedEvents.filter(event => event.repostedEvent).map(event => event.repostedEvent!);
-        const newReplyEvents = [
-          ...allFetchedEvents.filter(event => event.repliedEvent).map(event => event.repliedEvent!),
-          ...allFetchedEvents.filter(event => event.rootEvent).map(event => event.rootEvent!)
-        ];
-        _setRepostEvents(prev => [...prev, ...newRepostEvents]);
-        _setReplyEvents(prev => [...prev, ...newReplyEvents]);
-      }
+
+      setStreamedEvents(prev => [...prev, ...added].sort((a, b) => b.created_at - a.created_at));
+      loadFeedMetadata(added, connections);
+      if (added.length === 0) showCustomToast('No older notes found');
       setLoadingMore(false);
-    }, 300);
-    
-    const loadMore = () => {
-      if (!loadingMore) {
-        debouncedLoadMore();
-      }
     };
 
     const handleSendMessage = async () => {
@@ -518,6 +396,24 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           </div>
         )}
 
+        {byoAlgo.length > 0 && (
+          <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
+            {[null, ...byoAlgo].map(algo => (
+              <button
+                key={algo?.algoId ?? 'following'}
+                onClick={() => selectFeed(algo)}
+                className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
+                  selectedAlgorithm?.algoId === algo?.algoId
+                    ? 'bg-violet-600 text-white'
+                    : 'bg-[var(--color-bg-card)] text-gray-400 hover:text-white border border-[var(--color-border)]'
+                }`}
+              >
+                {algo ? algo.name || 'Algorithm' : 'Following'}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Feed */}
         {loading && !initialLoadComplete ? (
           <div className="space-y-4">
@@ -543,30 +439,6 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           </div>
         ) : (
           <>
-            {/* Algorithm Tabs */}
-            {byoAlgo.length > 0 && (
-              <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
-                {byoAlgo.map(algo => (
-                  <button
-                    key={algo.algoId}
-                    onClick={() => {
-                      setSelectedAlgorithm(algo);
-                      setStreamedEvents([]);
-                      setLastFetchedTimestamp(Math.floor(Date.now() / 1000));
-                      fetchFollowingAndData(algo);
-                    }}
-                    className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                      selectedAlgorithm?.algoId === algo.algoId
-                        ? 'bg-violet-600 text-white'
-                        : 'bg-[var(--color-bg-card)] text-gray-400 hover:text-white border border-[var(--color-border)]'
-                    }`}
-                  >
-                    {algo.name || 'Algorithm'}
-                  </button>
-                ))}
-              </div>
-            )}
-
             <div className={`w-full ${!isLoggedIn ? 'pointer-events-none opacity-50' : ''}`}>
               <NotesList 
                 metadata={metadata} 
