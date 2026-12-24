@@ -1,7 +1,7 @@
 import { nip19 } from "nostr-tools";
 import NoteCard from "./NoteCard";
 import { SimplePool } from "nostr-tools";
-import { ExtendedEvent, Metadata } from "../utils/interfaces";
+import { ConnectionInfo, ExtendedEvent, Metadata } from "../utils/interfaces";
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -13,13 +13,7 @@ interface Props {
     nostrExists: boolean | null;
     keyValue: string;
     initialLoadComplete: boolean;
-    calculateConnectionInfo: (notePubkey: string) => {
-        degree: number;
-        connectedThrough?: {
-          name: string;
-          picture: string;
-        };
-      } | null;
+    calculateConnectionInfo: (note: ExtendedEvent) => ConnectionInfo | null;
 }
 
 const NotesList = React.memo(({ notes, metadata, pool, nostrExists, keyValue, initialLoadComplete, calculateConnectionInfo }: Props) => {
@@ -30,7 +24,7 @@ const NotesList = React.memo(({ notes, metadata, pool, nostrExists, keyValue, in
 
     useEffect(() => {
         const timer = setTimeout(() => {
-            // Notes arrive sorted, newest first
+            // Notes arrive in the order to show them
             setVisibleNotes(isLoggedIn ? notes : notes.slice(0, 10));
         }, 100);
         return () => clearTimeout(timer);
@@ -39,7 +33,7 @@ const NotesList = React.memo(({ notes, metadata, pool, nostrExists, keyValue, in
     if (!initialLoadComplete || visibleNotes.length === 0) {
         return (
             <div className="card p-8 text-center">
-                <p className="text-sm text-gray-500">{initialLoadComplete && notes.length === 0 ? 'No notes from the past week' : 'Waiting for recent notes...'}</p>
+                <p className="text-sm text-gray-500">{initialLoadComplete && notes.length === 0 ? 'No recent notes to show' : 'Waiting for recent notes...'}</p>
             </div>
         )
     }
@@ -73,7 +67,7 @@ const NotesList = React.memo(({ notes, metadata, pool, nostrExists, keyValue, in
                     deleted={note.deleted}
                     repostedEvent={note.repostedEvent}
                     repliedEvent={note.repliedEvent}
-                    connectionInfo={calculateConnectionInfo(note.pubkey)}
+                    connectionInfo={calculateConnectionInfo(note)}
                     rootEvent={note.rootEvent}
                     onUserClick={() => {handleUserClick(note.pubkey)}}
                 />

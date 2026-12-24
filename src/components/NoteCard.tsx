@@ -7,7 +7,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { nip19 } from 'nostr-tools';
 import React from "react";
 import { RELAYS } from "../utils/constants";
-import { Metadata, Reaction, User, ExtendedEvent, Reply } from "../utils/interfaces";
+import { ConnectionInfo, Metadata, Reaction, User, ExtendedEvent, Reply } from "../utils/interfaces";
 import VideoEmbed from "./VideoEmbed";
 import ProfilesModal from "./ProfilesModal";
 import Loading from "./Loading";
@@ -31,13 +31,7 @@ interface Props {
     repostedEvent: ExtendedEvent | null;
     repliedEvent: ExtendedEvent | null;
     isPreview: boolean;
-    connectionInfo: {
-      degree: number;
-      connectedThrough?: {
-        name: string;
-        picture: string;
-      };
-    } | null;
+    connectionInfo: ConnectionInfo | null;
     replyDepth?: number;
     rootEvent: ExtendedEvent | null;
     onUserClick: (pubkey: string) => void;
@@ -575,7 +569,7 @@ interface Props {
                   <button
                     onClick={openConnectionInfo}
                     className="flex-shrink-0 text-violet-400/60 hover:text-violet-400 transition-colors"
-                    title="Connection info"
+                    title="Why am I seeing this?"
                   >
                     <QuestionMarkCircleIcon className="w-4 h-4" />
                   </button>

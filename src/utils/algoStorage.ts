@@ -1,5 +1,16 @@
 import { readJson, safeSetItem } from './cachingUtils';
 
+/** How much each signal counts: 0 is off, 3 is high */
+export interface RankingWeights {
+  recency: number;
+  network: number;
+  replies: number;
+  reposts: number;
+  likes: number;
+  zaps: number;
+  quiet: number;
+}
+
 export interface AlgorithmSettings {
   algoId: string;
   name: string;
@@ -8,12 +19,33 @@ export interface AlgorithmSettings {
   byoReposts: boolean;
   byoReplies: boolean;
   basedOn: string;
+  weights: RankingWeights;
+  /** Most notes to show from one person; 0 is no limit */
+  maxPerPerson: number;
+  /** How far back to look when ranking */
+  windowHours: number;
 }
+
+/** Newest first, from people you follow. Also fills in settings that older saved algorithms lack. */
+export const DEFAULT_ALGORITHM: AlgorithmSettings = {
+  algoId: 'new',
+  name: '',
+  byoDegrees: 1,
+  byoPosts: true,
+  byoReposts: true,
+  byoReplies: true,
+  basedOn: 'Following',
+  weights: { recency: 1, network: 0, replies: 0, reposts: 0, likes: 0, zaps: 0, quiet: 0 },
+  maxPerPerson: 0,
+  windowHours: 24,
+};
 
 const storageKey = (pubkey: string) => `byoAlgorithms_${pubkey}`;
 
 export function getAlgorithms(pubkey: string): AlgorithmSettings[] {
-  return readJson<AlgorithmSettings[]>(storageKey(pubkey), []);
+  return readJson<Partial<AlgorithmSettings>[]>(storageKey(pubkey), []).map(saved => ({
+    ...DEFAULT_ALGORITHM, ...saved, weights: { ...DEFAULT_ALGORITHM.weights, ...saved.weights }
+  }));
 }
 
 /** Creates the algorithm when its id is 'new', otherwise updates it in place. */
@@ -27,7 +59,6 @@ export function saveAlgorithm(pubkey: string, algorithm: AlgorithmSettings): Alg
   }
   return saved;
 }
-
 
 export function deleteAlgorithm(pubkey: string, algoId: string): void {
   safeSetItem(storageKey(pubkey), JSON.stringify(getAlgorithms(pubkey).filter(a => a.algoId !== algoId)));
