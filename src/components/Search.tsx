@@ -2,6 +2,8 @@ import { MagnifyingGlassIcon } from '@heroicons/react/24/outline';
 import { SimplePool } from 'nostr-tools';
 import { FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { normalizeMetadata } from '../utils/cachingUtils';
+import { Metadata } from '../utils/interfaces';
 import { toPubkey } from '../utils/relayPool';
 import { useFollows } from '../utils/useFollows';
 import PeopleList from './PeopleList';
@@ -14,13 +16,22 @@ interface SearchProps {
 }
 
 /** Relays here can't search by name, so that goes through a service that can. */
-async function findPeople(query: string): Promise<string[]> {
+async function findPeople(query: string): Promise<Map<string, Metadata | undefined>> {
   const pubkey = toPubkey(query.replace(/^nostr:/, ''));
-  if (pubkey) return [pubkey];
+  if (pubkey) return new Map([[pubkey, undefined]]);
   const response = await fetch(`https://api.nostr.wine/search?query=${encodeURIComponent(query)}&kind=0`);
   if (!response.ok) throw new Error(`Search failed with ${response.status}`);
   const { data } = await response.json();
-  return [...new Set<string>(data.map((profile: { pubkey: string }) => profile.pubkey))];
+  const people = data.map(({ pubkey, content }: { pubkey: string; content: string }): [string, Metadata | undefined] => {
+    try {
+      return [pubkey, normalizeMetadata(JSON.parse(content))];
+    } catch {
+      return [pubkey, undefined];
+    }
+  });
+  // Popular names have many abandoned accounts, which rarely have a picture
+  const hasPicture = (person: [string, Metadata | undefined]) => Number(!!person[1]?.picture);
+  return new Map(people.sort((a: [string, Metadata | undefined], b: [string, Metadata | undefined]) => hasPicture(b) - hasPicture(a)));
 }
 
 export default function Search({ pool, nostrExists, keyValue }: SearchProps) {
@@ -28,7 +39,7 @@ export default function Search({ pool, nostrExists, keyValue }: SearchProps) {
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
   const [text, setText] = useState(query);
-  const [results, setResults] = useState<string[] | null>(null);
+  const [results, setResults] = useState<Map<string, Metadata | undefined> | null>(null);
   const [failed, setFailed] = useState(false);
   const follows = useFollows(pool, nostrExists, keyValue);
 
@@ -82,10 +93,10 @@ export default function Search({ pool, nostrExists, keyValue }: SearchProps) {
         <EmptyState title="Find people">Search for someone by name, or paste their npub to go straight to them.</EmptyState>
       ) : !results ? (
         <RowPlaceholders />
-      ) : results.length === 0 ? (
+      ) : results.size === 0 ? (
         <EmptyState title={`Nobody found for "${query}"`} />
       ) : (
-        <PeopleList pubkeys={results} pool={pool} follows={follows} />
+        <PeopleList pubkeys={[...results.keys()]} known={results} pool={pool} follows={follows} />
       )}
     </div>
   );

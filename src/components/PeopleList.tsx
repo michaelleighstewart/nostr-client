@@ -13,12 +13,14 @@ interface Props {
   pubkeys: string[];
   pool: SimplePool | null;
   follows: Follows;
+  /** Profiles to show until the relays' own copies arrive */
+  known?: Map<string, Metadata | undefined>;
   /** Something each person wrote, shown in place of their bio */
   samples?: Map<string, string>;
 }
 
 /** People, with a button to follow each. Profiles load a page at a time. */
-export default function PeopleList({ pubkeys, pool, follows, samples }: Props) {
+export default function PeopleList({ pubkeys, pool, follows, known, samples }: Props) {
   const [shown, setShown] = useState(PAGE_SIZE);
   const [profiles, setProfiles] = useState<Record<string, Metadata>>({});
   const visible = pubkeys.slice(0, shown);
@@ -37,7 +39,7 @@ export default function PeopleList({ pubkeys, pool, follows, samples }: Props) {
     <>
       <ul className="card divide-y divide-white/5">
         {visible.map(pubkey => {
-          const profile = profiles[pubkey];
+          const profile = profiles[pubkey] ?? known?.get(pubkey);
           const name = profile?.name || shortNpub(pubkey);
           const about = toPlainText(samples?.get(pubkey) ?? profile?.about ?? '');
           return (
