@@ -6,7 +6,7 @@ import { ClipboardDocumentIcon } from '@heroicons/react/24/outline';
 import { showCustomToast } from './CustomToast';
 import Ostrich from './Ostrich';
 import { RELAYS } from "../utils/constants";
-import { bech32Decoder, uploadFile } from "../utils/helperFunctions";
+import { bech32Decoder, UploadError, uploadFile } from "../utils/helperFunctions";
 import { publishEvent } from '../utils/relayPool';
 import { safeSetItem } from '../utils/cachingUtils';
 import { Helmet } from 'react-helmet-async';
@@ -179,10 +179,10 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
         const file = event.target.files?.[0];
         if (!file) return;
         try {
-            setProfilePicture(await uploadFile(file));
+            setProfilePicture(await uploadFile(file, false, nsec));
         } catch (error) {
             console.error('Error uploading picture:', error);
-            showCustomToast("Failed to upload picture. Please try again.", "error");
+            showCustomToast(error instanceof UploadError ? error.message : "Failed to upload picture. Please try again.", "error");
         }
     };
 
