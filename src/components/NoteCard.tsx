@@ -1,5 +1,5 @@
 import { BoltIcon, HandThumbUpIcon, HandThumbDownIcon, TrashIcon, ChatBubbleLeftIcon, ArrowPathRoundedSquareIcon } from "@heroicons/react/16/solid";
-import { sendZap, reactToPost, deletePost, bech32Decoder, repostMessage } from "../utils/helperFunctions";
+import { sendZap, getZapAddress, reactToPost, deletePost, bech32Decoder, repostMessage } from "../utils/helperFunctions";
 import { SimplePool, getPublicKey } from "nostr-tools";
 import { useState, useEffect, useRef } from "react";
 import { showCustomToast } from './CustomToast';
@@ -82,7 +82,6 @@ interface Props {
     const [localDeleted, setLocalDeleted] = useState(deleted);
     const [userNpub, setUserNpub] = useState<string>('');
     const [imageUrls, setImageUrls] = useState<string[]>([]);
-    const [_videoUrls, setVideoUrls] = useState<string[]>([]);
     const [processedContent, setProcessedContent] = useState<React.ReactNode[]>([]);
     const [selectedImage, setSelectedImage] = useState<string | null>(null);
     const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
@@ -101,7 +100,6 @@ interface Props {
     const [isAccordionOpen, setIsAccordionOpen] = useState(false);
     const [loadingCounts, setLoadingCounts] = useState(true);
     const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
-    const [_audioUrls, setAudioUrls] = useState<string[]>([]);
     const contentSubsRef = useRef<any[]>([]);
     const fetchedEntityIdsRef = useRef<Set<string>>(new Set());
 
@@ -139,12 +137,6 @@ interface Props {
     }, [pool, user.pubkey, event, repostedEvent, repliedEvent]);
 
 
-    useEffect(() => {
-      const imageRegex = /(https?:\/\/.*\.(?:png|jpg|jpeg|gif))/gi;
-      const imageMatches: string[] = content.match(imageRegex) || [];
-      setImageUrls(imageMatches);
-    }, [content]);
-  
     const handleNext = () => {
       if (currentIndex < imageUrls.length - 1) {
           setCurrentIndex((prevIndex) => prevIndex + 1);
@@ -231,25 +223,18 @@ interface Props {
       contentSubsRef.current.forEach(s => s?.close());
       contentSubsRef.current = [];
 
-      const imageRegex = /(https?:\/\/.*\.(?:png|jpg|jpeg|gif))/gi;
-      const imageMatches: string[] = content.match(imageRegex) || [];
-      setImageUrls(imageMatches);
-
-      const videoRegex = /(https?:\/\/.*\.(?:mp4|avi|mov))/gi;
-      const videoMatches: string[] = content.match(videoRegex) || [];
-      setVideoUrls(videoMatches);
-
-      const audioRegex = /(https?:\/\/.*?\.(?:mp3|wav|ogg|m4a)(?:[^"\s]*)?(?:\?[^"\s]*)?)/gi;
-      const audioMatches: string[] = content.match(audioRegex) || [];
-      setAudioUrls(audioMatches);
-
-      const youtubeRegex = /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?(.+)/g;
-      const youtubeMatch = youtubeRegex.exec(content);
-      if (youtubeMatch && youtubeMatch[1]) {
-        setYoutubeVideoId(youtubeMatch[1]);
-      }
-
       const linkRegex = /(https?:\/\/[^\s]+)/g;
+      const links = content.match(linkRegex) ?? [];
+      const linksEndingIn = (extensions: RegExp) => links.filter(link => extensions.test(link.split(/[?#]/)[0]));
+      const imageMatches = linksEndingIn(/\.(png|jpe?g|gif|webp)$/i);
+      setImageUrls(imageMatches);
+      const videoMatches = linksEndingIn(/\.(mp4|avi|mov|webm)$/i);
+      const audioMatches = linksEndingIn(/\.(mp3|wav|ogg|m4a)$/i);
+
+      const youtubeRegex = /(?:youtube\.com\/(?:watch\?(?:[^\s]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})/;
+      const youtubeLink = links.find(link => youtubeRegex.test(link));
+      setYoutubeVideoId(youtubeLink?.match(youtubeRegex)?.[1] ?? null);
+
       const nostrBech32Regex = /(nostr:(naddr|npub|note|nsec|nprofile|nevent)1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+)\b/g;
       const hashtagRegex = /#(\w+)/g;
 
@@ -261,9 +246,9 @@ interface Props {
       
       const processed = parts.map((part, index) => {
         if (part.match(linkRegex)) {
-          if (audioMatches.includes(part)) return <AudioEmbed url={part} />;
+          if (audioMatches.includes(part)) return <AudioEmbed key={index} url={part} />;
           if (videoMatches.includes(part)) return <VideoEmbed key={index} url={part} />;
-          if (!imageMatches.includes(part) && !youtubeMatch) {
+          if (!imageMatches.includes(part) && part !== youtubeLink) {
             return <a key={index} href={part} target="_blank" rel="noopener noreferrer" className="text-violet-400 hover:text-violet-300 hover:underline break-all">{part}</a>;
           }
           return null;
@@ -492,12 +477,25 @@ interface Props {
     }, [user.pubkey]);
   
     const handleReaction = (type: string) => {
-      reactToPost(user, id, pool, nostrExists, type, publicKey, keyValue).then((newReaction) => {
+      reactToPost(user, id, pool, nostrExists, type, keyValue).then((newReaction) => {
         if (newReaction) {
           setLocalReactions((prevReactions) => [...prevReactions, newReaction]);
+        } else {
+          showCustomToast("Couldn't post your reaction. Please try again.", "error");
         }
       });
     };
+
+    const handleZap = () => {
+      sendZap(user, id).then(
+        () => showCustomToast("Zap sent!"),
+        (error) => {
+          console.error("Error sending zap:", error);
+          showCustomToast("Couldn't send the zap. You need a Lightning wallet extension such as Alby.", "error");
+        }
+      );
+    };
+    const zapAddress = getZapAddress(user);
 
     const handleDelete = (id: string) => {
       deletePost(id, pool, nostrExists, keyValue).then((result) => {
@@ -516,7 +514,7 @@ interface Props {
     };
 
     const handleRepost = () => {
-      repostMessage(pool, nostrExists, keyValue, id, user.pubkey, content).then((result) => {
+      repostMessage(pool, nostrExists, keyValue, id, user.pubkey).then((result) => {
         if (result) {
           showCustomToast("Post reposted", "success");
         }
@@ -798,9 +796,9 @@ interface Props {
               <>
                 <ActionButton
                   icon={<BoltIcon className="h-4 w-4" />}
-                  onClick={() => sendZap(user, id)}
-                  disabled={!user.nip05}
-                  title={user.nip05 ? `Zap ${user.name}` : `${user.name} has no zaps`}
+                  onClick={handleZap}
+                  disabled={!zapAddress}
+                  title={zapAddress ? `Zap ${user.name}` : `${user.name} has no zaps`}
                   color="yellow"
                 />
                 <ActionButton

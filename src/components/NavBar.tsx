@@ -1,3 +1,4 @@
+import { useRelaysReady } from '../utils/relayPool';
 import { Link, useLocation } from "react-router-dom";
 import { useState, useEffect } from "react";
 import * as React from 'react';
@@ -22,8 +23,22 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
   const location = useLocation();
   const [newNotifications, setNewNotifications] = useState<boolean>(false);
   const [newMessages, setNewMessages] = useState<boolean>(false);
-  const [isPoolReady, setIsPoolReady] = useState(false);
+  const isPoolReady = useRelaysReady(pool);
   const [showKeyInput, setShowKeyInput] = useState(false);
+  const [draftKey, setDraftKey] = useState('');
+  const [introDismissed, setIntroDismissed] = useState(false);
+  const draftInvalid = draftKey.length >= 63 && !validatePrivateKey(draftKey);
+
+  const handleKeyInput = (value: string) => {
+    const trimmed = value.trim();
+    if (validatePrivateKey(trimmed)) {
+      setDraftKey('');
+      setShowKeyInput(false);
+      setKey(trimmed);
+    } else {
+      setDraftKey(trimmed);
+    }
+  };
 
   useEffect(() => {
     const isValid = validatePrivateKey(keyValue);
@@ -40,13 +55,6 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
     }
   }, [keyValue]);
 
-  useEffect(() => {
-    if (pool) {
-      Promise.all(RELAYS.map(relay => pool.ensureRelay(relay)))
-        .then(() => setIsPoolReady(true))
-        .catch((err) => console.error("Error connecting to relays:", err));
-    }
-  }, [pool]);
 
   useEffect(() => {
     if (pool && publicKey && isPoolReady) {
@@ -132,6 +140,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
     return (
       <Link
         to={item.path}
+        title={item.label}
         className={`
           relative flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 whitespace-nowrap flex-shrink-0
           ${active ? 'text-violet-400 bg-violet-500/10' : 'text-gray-400 hover:text-white hover:bg-white/5'}
@@ -139,7 +148,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
         `}
       >
         <item.icon className="h-5 w-5 flex-shrink-0" />
-        <span className="hidden lg:inline">{item.label}</span>
+        <span className="hidden xl:inline">{item.label}</span>
         {'badge' in item && item.badge && (
           <span className="absolute top-1 right-1 h-2 w-2 bg-red-500 rounded-full" />
         )}
@@ -151,7 +160,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
     <>
       {/* Desktop nav - top bar */}
       <nav className="hidden md:block sticky top-0 z-40 backdrop-blur-md bg-[var(--color-bg-primary)]/80 border-b border-[var(--color-border)]">
-        <div className="max-w-2xl mx-auto px-4">
+        <div className="max-w-7xl mx-auto px-4">
           <div className="flex items-center justify-center h-14 gap-1">
             {navItems.map(item => (
               <NavLink key={item.path} item={item} />
@@ -169,7 +178,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
                   title="Sign out"
                 >
                   <ArrowRightOnRectangleIcon className="h-5 w-5" />
-                  <span className="hidden lg:inline">Sign out</span>
+                  <span className="hidden xl:inline">Sign out</span>
                 </button>
               </>
             )}
@@ -177,11 +186,11 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
               showKeyInput ? (
                 <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
                   <input 
-                    value={keyValue}
+                    value={draftKey}
                     type="password" 
-                    className="input-field w-40 lg:w-56 text-xs"
+                    className={`input-field w-40 xl:w-56 text-xs ${draftInvalid ? 'border-red-500' : ''}`}
                     placeholder="nsec..."
-                    onChange={(e) => setKey(e.target.value)} 
+                    onChange={(e) => handleKeyInput(e.target.value)} 
                   />
                   <button
                     onClick={() => setShowKeyInput(false)}
@@ -281,13 +290,14 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
           ) : (
             <div className="flex flex-col gap-3">
               <input 
-                value={keyValue}
+                value={draftKey}
                 type="password" 
                 className="input-field text-sm"
                 placeholder={nostrExists ? "Key detected" : "Enter your nsec key..."}
                 disabled={!!nostrExists}
-                onChange={(e) => setKey(e.target.value)} 
+                onChange={(e) => handleKeyInput(e.target.value)} 
               />
+              {draftInvalid && <p className="text-xs text-red-400">That isn't a valid nsec key.</p>}
               <div className="flex gap-2">
                 <Link to="/generate-key" className="btn-secondary text-center flex-1 text-sm" onClick={() => setShowKeyInput(false)}>
                   Create Key
@@ -301,10 +311,10 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
         </div>
       )}
 
-      {!isLoggedIn && isHomePage && (
+      {!isLoggedIn && isHomePage && !introDismissed && (
         <Ostrich
           show={!isLoggedIn && isHomePage}
-          onClose={() => {}}
+          onClose={() => setIntroDismissed(true)}
           text="Nostr is the future of communication on the internet!"
           linkText="Sign up or sign in now"
           linkUrl="/generate-key"

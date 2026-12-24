@@ -1,17 +1,17 @@
+import { fetchLatest, toPubkey, useRelaysReady } from '../utils/relayPool';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { SimplePool } from "nostr-tools";
 import { Link, useParams, useNavigate } from "react-router-dom";
-import { bech32Decoder } from "../utils/helperFunctions";
 import { ExtendedEvent } from "../utils/interfaces";
-import { getPublicKey, nip19 } from "nostr-tools";
-import { RELAYS } from "../utils/constants";
+import { nip19 } from "nostr-tools";
 import Loading from "./Loading";
 import NoteCard from "./NoteCard";
 import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon } from '@heroicons/react/24/outline';
 import { fetchData } from "../utils/noteUtils";
 import NewMessageDialog from "./NewMessageDialog";
 import { Helmet } from 'react-helmet-async';
-import { getMetadataFromCache, setMetadataToCache } from "../utils/cachingUtils";
+import { countFollowers, getFollowedPubkeys, getUserPublicKey } from "../utils/profileUtils";
+import { loadMetadata } from "../utils/metadataLoader";
 import { useLayoutEffect } from "react";
 import { handleFollowUnfollow } from "../utils/followUtils";
 
@@ -50,10 +50,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     const [selectedImage, setSelectedImage] = useState<string | null>(null);
     const [npubFromUrl, setNpubFromUrl] = useState<string | undefined>(undefined);
     const [followingCount, setFollowingCount] = useState<number>(0);
-    const [followersCount, setFollowersCount] = useState<number>(0);
+    const [followersCount, setFollowersCount] = useState<string>('…');
     const poolRef = useRef(pool);
     const keyValueRef = useRef(keyValue);
-    const [isPoolReady, setIsPoolReady] = useState(false);
+    const isPoolReady = useRelaysReady(pool);
 
     const { npub } = useParams<{ npub: string }>();
     const navigate = useNavigate();
@@ -89,124 +89,60 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         window.scrollTo(0, 0);
       }, []);
 
-    useEffect(() => {
-        if (pool) {
-          Promise.all(RELAYS.map(relay => pool.ensureRelay(relay)))
-            .then(() => setIsPoolReady(true))
-            .catch(err => console.error("Error connecting to relays:", err));
-        }
-    }, [pool]);
 
     useEffect(() => {
         if (!isPoolReady) return;
         poolRef.current = pool;
         keyValueRef.current = keyValue;
+        let cancelled = false;
         const fetchProfileData = async () => {
             setLoadingProfile(true);
             setProfileData(null);
             if (!pool) return;
         
-            const npubFromUrl = npub;
-            setNpubFromUrl(npubFromUrl);
-            const isFromUrl = npubFromUrl !== null;
-            const targetNpub = npubFromUrl || npub;
-        
-            let fetchedPubkey: string;
-            let currentUserPubkey: string;
-        
-            if (targetNpub) {
-                if (isFromUrl) {
-                    fetchedPubkey = targetNpub.startsWith("npub")
-                        ? bech32Decoder("npub", targetNpub).toString('hex')
-                        : targetNpub;
-                } else {
-                    fetchedPubkey = targetNpub;
-                }
-            } else if (nostrExists) {
-                try {
-                    fetchedPubkey = await (window as any).nostr.getPublicKey();
-                } catch (error) {
-                    console.warn("Nostr extension error:", (error as Error).message);
-                    const skDecoded = bech32Decoder("nsec", keyValue);
-                    fetchedPubkey = getPublicKey(skDecoded);
-                }
-            } else {
-                const skDecoded = bech32Decoder("nsec", keyValue);
-                fetchedPubkey = getPublicKey(skDecoded);
+            setNpubFromUrl(npub);
+            setIsFollowing(false);
+            setFollowingCount(0);
+            setFollowersCount('…');
+
+            // Signed-out visitors can still view a profile from its link
+            const currentUserPubkey = await getUserPublicKey(nostrExists ?? false, keyValue).catch(() => null);
+            const fetchedPubkey = npub ? toPubkey(npub) : currentUserPubkey;
+            if (cancelled) return;
+            if (!fetchedPubkey) {
+                setLoadingProfile(false);
+                setLoadingPosts(false);
+                return;
             }
             setPubkey(fetchedPubkey);
-            if (nostrExists) {
-                try {
-                    currentUserPubkey = await (window as any).nostr.getPublicKey();
-                } catch (error) {
-                    console.warn("Nostr extension error:", (error as Error).message);
-                    const skDecoded = bech32Decoder("nsec", keyValue);
-                    currentUserPubkey = getPublicKey(skDecoded);
-                }
-            } else {
-                const skDecoded = bech32Decoder("nsec", keyValue);
-                currentUserPubkey = getPublicKey(skDecoded);
-            }
-            const followEvents = await pool.querySync(
-                RELAYS,
-                { kinds: [3], authors: [currentUserPubkey] }
-            );
-        
-            if (followEvents.length > 0) {
-                const followedPubkeys = followEvents[0].tags
-                    .filter(tag => tag[0] === 'p')
-                    .map(tag => tag[1]);
-                setFollowingList(followedPubkeys);
-                setIsFollowing(followedPubkeys.includes(fetchedPubkey));
-            }
-            
 
-            const profileFollowEvents = await pool.querySync(
-                RELAYS,
-                { kinds: [3], authors: [fetchedPubkey] }
-            );
-            let followingCount = 0;
-            if (profileFollowEvents.length > 0) {
-                followingCount = profileFollowEvents[0].tags.filter(tag => tag[0] === 'p').length;
-            }
-
-            setFollowingCount(followingCount);
-
-            // Fetch followers count
-            const followerEvents = await pool.querySync(
-                RELAYS,
-                { kinds: [3], '#p': [fetchedPubkey] }
-            );
-            // Remove duplicate pubkeys from followerEvents
-            const uniqueFollowerEvents = followerEvents.filter((event, index, self) =>
-                index === self.findIndex((e) => e.pubkey === event.pubkey)
-            );
-            setFollowersCount(uniqueFollowerEvents.length);
-        
-            // Try to get profile metadata from cache
-            const cachedMetadata = getMetadataFromCache(fetchedPubkey);
-            if (cachedMetadata) {
-                setProfileData(cachedMetadata);
+            loadMetadata(pool, [fetchedPubkey]).then(loaded => {
+                if (cancelled) return;
+                setProfileData(loaded[fetchedPubkey] ?? null);
                 setLoadingProfile(false);
-            } else {
-                // If not in cache, fetch profile metadata
-                const profileEvents = await pool.querySync(
-                    RELAYS,
-                    { kinds: [0], authors: [fetchedPubkey] }
-                );
-        
-                if (profileEvents.length > 0) {
-                    const metadata = JSON.parse(profileEvents[0].content) as ProfileData;
-                    setProfileData(metadata);
-                    setMetadataToCache(fetchedPubkey, metadata);
-                }
-                setLoadingProfile(false);
+            });
+            if (currentUserPubkey) {
+                fetchLatest(pool, { kinds: [3], authors: [currentUserPubkey] }).then(contacts => {
+                    if (cancelled) return;
+                    const follows = getFollowedPubkeys(contacts);
+                    setFollowingList(follows);
+                    setIsFollowing(follows.includes(fetchedPubkey));
+                });
             }
+            fetchLatest(pool, { kinds: [3], authors: [fetchedPubkey] }).then(contacts => {
+                if (!cancelled) setFollowingCount(getFollowedPubkeys(contacts).length);
+            });
+
             const filter = { kinds: [1, 5, 6], authors: [fetchedPubkey], limit: 5 };
             let newEvents = await fetchData(pool, 0, false, 0, isLoggedIn ?? false, nostrExists ?? false, keyValue ?? "",
                 setLoading, setLoadingMore, setError, setStreamedEvents, [], repostEvents, replyEvents, setLastFetchedTimestamp, 
                 setDeletedNoteIds, setUserPublicKey, setInitialLoadComplete, filter, handleEventReceived, defaultAlgorithm, false);
+            if (cancelled) return;
             setLoadingPosts(false);
+            // Slowest query on the page, so it goes after the profile and posts
+            countFollowers(pool, fetchedPubkey).then(count => {
+                if (!cancelled) setFollowersCount(count);
+            });
             setStreamedEvents(prevEvents => {
                 const combinedEvents = prevEvents.concat(newEvents || []);
                 return combinedEvents
@@ -225,6 +161,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         };
 
         fetchProfileData();
+        return () => { cancelled = true; };
     }, [nostrExists, npub, pool, isPoolReady]);
 
     const handleUnfollow = async () => {
@@ -295,7 +232,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         title = profileData?.name ? `${profileData.name} on Ghostcopywrite` : "Ghostcopywrite | Profile";
         description = profileData?.about ? profileData.about : "Let Freedom Ring";
         image = profileData?.picture ? profileData.picture : "https://ghostcopywrite.com/ostrich.png";
-        url = `https://ghostcopywrite.com/profile?npub=${npubFromUrl}`;
+        url = `https://ghostcopywrite.com/profile/${npubFromUrl}`;
     }
     else {
         title = "Ghostcopywrite | Profile";
@@ -348,7 +285,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                             </Link>
                         </div>
 
-                        <div className="flex gap-2">
+                        {isLoggedIn && <div className="flex gap-2">
                             {!isFollowing ? (
                                 <button onClick={handleFollow} className="btn-primary flex items-center gap-2 text-sm">
                                     <UserPlusIcon className="h-4 w-4" />
@@ -364,7 +301,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                                 <ChatBubbleLeftRightIcon className="h-4 w-4" />
                                 Message
                             </button>
-                        </div>
+                        </div>}
                     </div>
                 </div>
             ) : (
@@ -442,14 +379,14 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                     )}
                 </div>
             )}
-            <NewMessageDialog
+            {isLoggedIn && pubkey && <NewMessageDialog
                 isOpen={isMessageDialogOpen}
                 onClose={() => setIsMessageDialogOpen(false)}
                 pool={pool}
                 nostrExists={nostrExists}
                 keyValue={keyValue}
                 initialRecipientNpub={nip19.npubEncode(pubkey)}
-            />
+            />}
             {selectedImage && (
                 <div 
                     className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50"

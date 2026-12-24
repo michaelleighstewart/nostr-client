@@ -6,6 +6,9 @@ import { UserCircleIcon } from '@heroicons/react/24/solid';
 import { UserPlusIcon, UserMinusIcon } from '@heroicons/react/24/outline';
 import Loading from './Loading';
 import { bech32Decoder } from '../utils/helperFunctions';
+import { fetchLatest } from '../utils/relayPool';
+import { getFollowedPubkeys } from '../utils/profileUtils';
+import { showCustomToast } from './CustomToast';
 import { handleFollowUnfollow } from '../utils/followUtils';
 
 interface SearchProps {
@@ -58,18 +61,7 @@ const Search: React.FC<SearchProps> = ({ pool, nostrExists, keyValue }) => {
     const fetchFollowingList = async () => {
       if (!pool || !currentUserPubkey) return;
 
-      const followEvents = await pool.querySync(
-        RELAYS,
-        { kinds: [3], authors: [currentUserPubkey] }
-      );
-
-      if (followEvents.length > 0) {
-        const followedPubkeys = followEvents[0].tags
-          .filter(tag => tag[0] === 'p')
-          .map(tag => tag[1]);
-
-        setFollowingList(followedPubkeys);
-      }
+      setFollowingList(getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [currentUserPubkey] })));
     };
 
     fetchFollowingList();
@@ -139,21 +131,27 @@ const Search: React.FC<SearchProps> = ({ pool, nostrExists, keyValue }) => {
           throw new Error('Network response was not ok');
         }
         const data = await response.json();
-        results = data.data.map((profile: any) => {
-          const content = JSON.parse(profile.content);
-          return {
-            npub: nip19.npubEncode(profile.pubkey),
-            name: content.display_name || content.name,
-            picture: content.picture,
-            isFollowing: followingList.includes(profile.pubkey),
-          };
+        results = data.data.flatMap((profile: any) => {
+          try {
+            const content = JSON.parse(profile.content);
+            return [{
+              npub: nip19.npubEncode(profile.pubkey),
+              name: content.display_name || content.name,
+              picture: content.picture,
+              isFollowing: followingList.includes(profile.pubkey),
+            }];
+          } catch {
+            return []; // skip malformed profiles
+          }
         });
         setSearchResults(results);
         setIsLoading(false);
       }
     } catch (error) {
       console.error('Error searching for profile:', error);
+      setSearchResults([]);
       setIsLoading(false);
+      showCustomToast('Search failed. Please try again.', 'error');
     }
   };
 
@@ -179,10 +177,14 @@ const Search: React.FC<SearchProps> = ({ pool, nostrExists, keyValue }) => {
 
 const handleUnfollow = async (pubkey: string) => {
     if (!pool) return;
-    const success = await handleFollowUnfollow(pool, nostrExists ?? false, keyValue, nip19.npubEncode(pubkey),
+    const success = await handleFollowUnfollow(pool, nostrExists ?? false, keyValue, pubkey,
         true, followingList);
     if (success) {
-        setFollowingList(prevList => prevList.filter(pk => pk !== pubkey));
+        const pkDecoded = nip19.decode(pubkey).data as string;
+        setFollowingList(prevList => prevList.filter(pk => pk !== pkDecoded));
+        setSearchResults(prevResults =>
+          prevResults.map(result => result.npub === pubkey ? { ...result, isFollowing: false } : result)
+        );
     }
 };
 
@@ -190,7 +192,7 @@ const handleUnfollow = async (pubkey: string) => {
 
   return (
     <div className="pt-4 pb-20 md:pb-8 px-4">
-      <div className="flex mb-4 pb-32">
+      <div className="flex mb-4 pb-[32px]">
         <input
           type="text"
           value={searchTerm}
@@ -213,12 +215,12 @@ const handleUnfollow = async (pubkey: string) => {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 p-4">
           {searchResults.map((result) => (
-            <div key={result.npub} className="card flex flex-col items-center justify-between p-32 hover:shadow-md transition-shadow h-full">
+            <div key={result.npub} className="card flex flex-col items-center justify-between p-[32px] hover:shadow-md transition-shadow h-full">
               <Link
                 to={`/profile/${result.npub}`}
                 className="flex flex-col items-center"
               >
-                <div className="w-80 h-80 mb-4 overflow-hidden rounded-full">
+                <div className="w-[80px] h-[80px] mb-4 overflow-hidden rounded-full">
                   {result.picture ? (
                     <img
                       src={result.picture}

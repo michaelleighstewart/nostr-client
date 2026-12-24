@@ -1,9 +1,10 @@
+import { publishEvent, signEvent, useRelaysReady } from '../utils/relayPool';
 import React, { useState, useEffect, useRef } from 'react';
-import { SimplePool, Event, finalizeEvent, nip19 } from 'nostr-tools';
+import { SimplePool, Event, nip19 } from 'nostr-tools';
 import { useNavigate, useParams } from 'react-router-dom';
 import NoteCard from './NoteCard';
 import { RELAYS } from '../utils/constants';
-import { bech32Decoder } from '../utils/helperFunctions';
+import { loadMetadata } from '../utils/metadataLoader';
 import { ExtendedEvent, Metadata, Reaction } from '../utils/interfaces';
 import Loading from './Loading';
 import { showCustomToast } from './CustomToast';
@@ -11,7 +12,7 @@ import { Helmet } from 'react-helmet-async';
 import { fetchMetadataReactionsAndReplies } from '../utils/noteUtils';
 import ThreadedReply from "./ThreadedReply";
 import FaviconIcon from './FaviconIcon';
-import { API_URLS } from '../utils/apiConstants';
+import { API_URLS, HAS_API } from '../utils/apiConstants';
 
 interface PostProps {
   pool: SimplePool | null;
@@ -30,10 +31,25 @@ interface Reply {
   replies: Reply[];
 }
 
+const toEventId = (id: string | undefined): string | undefined => {
+  try {
+    const decoded = nip19.decode(id ?? '');
+    if (decoded.type === 'note') return decoded.data;
+    if (decoded.type === 'nevent') return decoded.data.id;
+  } catch { /* already hex */ }
+  return id;
+};
+
+// NIP-10: marked tags first, then the older convention where the last e tag is the parent
+const getParentId = (tags: string[][]): string | undefined => {
+  const eTags = tags.filter(tag => tag[0] === 'e' && tag[3] !== 'mention');
+  return (eTags.find(tag => tag[3] === 'reply') ?? eTags.find(tag => tag[3] === 'root') ?? eTags[eTags.length - 1])?.[1];
+};
+
 const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
-  const { id } = useParams<{ id: string }>();
+  const { id: idParam } = useParams<{ id: string }>();
+  const id = toEventId(idParam);
   const [post, setPost] = useState<Reply | null>(null);
-  const [replies, setReplies] = useState<Reply[]>([]);
   const [loading, setLoading] = useState(true);
   const [replyContent, setReplyContent] = useState('');
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
@@ -46,7 +62,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const [threadedReplies, setThreadedReplies] = useState<Record<string, Reply>>({});
   const [isGeneratingReply, setIsGeneratingReply] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [isPoolReady, setIsPoolReady] = useState(false);
+  const isPoolReady = useRelaysReady(pool);
   const [event, setEvent] = useState<ExtendedEvent | null>(null);
 
   const navigate = useNavigate();
@@ -153,12 +169,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
     };
   }, [id, pool, isPoolReady]);
 
-  useEffect(() => {
-    if (pool) {
-      const isReady = RELAYS.every(relay => pool?.ensureRelay(relay));
-      setIsPoolReady(isReady);
-    }
-  }, [pool]);
 
 
   const handleGenerateReply = async () => {
@@ -213,86 +223,26 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   
     // Second pass: Construct the threaded structure
     Object.values(allRepliesNew).forEach(reply => {
-      const rootTag = reply.tags.find(tag => tag[0] === 'e' && tag[3] === 'root');
-      const parentTag = reply.tags.find(tag => tag[0] === 'e' && tag[3] === 'reply');
-  
-      if (rootTag && rootTag[1] === id) {
-        if (parentTag) {
-          // This is a nested reply
-          const parentId = parentTag[1];
-          if (replyMap[parentId]) {
-            replyMap[parentId].replies.push(replyMap[reply.id]);
-          } else {
-            // If parent doesn't exist yet, add it to the top level
-            threadedReplies[reply.id] = replyMap[reply.id];
-          }
-        } else {
-          // This is a top-level reply
-          threadedReplies[reply.id] = replyMap[reply.id];
-        }
+      const parentId = getParentId(reply.tags);
+      if (parentId && parentId !== id && replyMap[parentId]) {
+        replyMap[parentId].replies.push(replyMap[reply.id]);
+      } else {
+        threadedReplies[reply.id] = replyMap[reply.id];
       }
     });
     setThreadedReplies(threadedReplies);
   }, [allRepliesNew, id]);
   
-  // Helper function to find a reply by its ID in the nested structure
-  const findReplyById = (replies: Reply[], id: string): Reply | null => {
-    for (const reply of replies) {
-      if (reply.id === id) {
-        return reply;
-      }
-      const nestedReply = findReplyById(reply.replies, id);
-      if (nestedReply) {
-        return nestedReply;
-      }
-    }
-    return null;
-  };
-
   useEffect(() => {
-    //get for the replies
     if (!pool || !post) return;
-
-    const authors = new Set<string>([post.pubkey]);
-    replies.forEach(reply => authors.add(reply.pubkey));
-
-    const uniqueAuthors = Array.from(authors);
-
-    if (uniqueAuthors.length === 0) return;
-
-    const sub = pool.subscribeManyEose(
-      RELAYS,
-      [
-        { kinds: [0], authors: uniqueAuthors }
-      ],
-      {
-        onevent: (event: Event) => {
-          try {
-            const userMetadata = JSON.parse(event.content) as Metadata;
-            setMetadata(prevMetadata => ({
-              ...prevMetadata,
-              [event.pubkey]: userMetadata
-            }));
-          } catch (error) {
-            console.error('Error parsing metadata:', error);
-          }
-        },
-        onclose: () => {
-          setLoading(false);
-        }
-      }
-    );
-
-    return () => {
-      sub.close();
-    };
-  }, [pool, id, post, replies]);
+    loadMetadata(pool, [post.pubkey]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
+  }, [pool, post]);
 
   useEffect(() => {
     if (!pool || !post) return;
   
     const fetchData = async () => {
-      const allEvents = [post, ...replies];
+      const allEvents = [post];
       await fetchMetadataReactionsAndReplies(
         pool,
         allEvents as unknown as ExtendedEvent[],
@@ -306,7 +256,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
     };
   
     fetchData();
-  }, [pool, post, replies]);
+  }, [pool, post]);
 
   const handleReplyClick = (_replyId: string) => {
     //window.location.href = `/note/${replyId}`;
@@ -315,23 +265,25 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const handleReply = async () => {
     if (!pool || !id || !replyContent.trim()) return;
 
-    const replyEvent = {
-      kind: 1,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [['e', id]],
-      content: replyContent,
-    };
+    const postETags = post?.tags.filter(tag => tag[0] === 'e') ?? [];
+    const rootId = (postETags.find(tag => tag[3] === 'root') ?? postETags[0])?.[1] ?? id;
+    const participants = new Set([
+      ...(post ? [post.pubkey] : []),
+      ...(post?.tags.filter(tag => tag[0] === 'p').map(tag => tag[1]) ?? [])
+    ]);
 
     try {
-      let signedEvent;
-      if (nostrExists) {
-        signedEvent = await (window as any).nostr.signEvent(replyEvent);
-      } else {
-        const skDecoded = bech32Decoder('nsec', keyValue);
-        signedEvent = finalizeEvent(replyEvent, skDecoded);
-      }
-
-      await pool.publish(RELAYS, signedEvent);
+      const signedEvent = await signEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+          ['e', rootId, '', 'root'],
+          ...(rootId === id ? [] : [['e', id, '', 'reply']]),
+          ...[...participants].map(pubkey => ['p', pubkey])
+        ],
+        content: replyContent,
+      }, nostrExists, keyValue);
+      await publishEvent(pool, signedEvent);
       // Add the new reply to the replies state
       const newReply: Reply = {
         id: signedEvent.id,
@@ -339,16 +291,18 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         pubkey: signedEvent.pubkey,
         created_at: signedEvent.created_at,
         replies: [],
-        tags: [],
+        tags: signedEvent.tags,
         reactions: [],
         hashtags: [],
       };
-      setReplies(prevReplies => [...prevReplies, newReply]);
+      setAllRepliesNew(prevReplies => ({ ...prevReplies, [newReply.id]: newReply }));
+      loadMetadata(pool, [newReply.pubkey]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
       
       setReplyContent('');
       showCustomToast('Reply posted successfully!');
     } catch (error) {
       console.error('Failed to post reply:', error);
+      showCustomToast('Failed to post reply. Please try again.', 'error');
     }
   };
 
@@ -364,6 +318,14 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
       textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
     }
   };
+
+  if (!loading && !post) {
+    return (
+      <div className="card p-8 mt-4 text-center">
+        <p className="text-sm text-gray-500">This note couldn't be found on any connected relay.</p>
+      </div>
+    );
+  }
 
   if (loading || !post) {
     return <div className="h-screen"><Loading vCentered={false} /></div>;
@@ -426,13 +388,13 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
           >
             {'Reply'}
           </button>
-          <button 
+          {HAS_API && (<button 
             className={`btn-ghost flex items-center justify-center ${isGeneratingReply ? 'opacity-50 cursor-not-allowed' : ''}`}
             onClick={handleGenerateReply}
             disabled={isGeneratingReply}
           >
             {isGeneratingReply ? <Loading vCentered={false} tiny={true} /> : <FaviconIcon className="h-5 w-5 cursor-pointer" />}
-          </button>
+          </button>)}
         </div>
       </div>
       <h2 className="text-xl font-bold mt-6 mb-4">Replies</h2>

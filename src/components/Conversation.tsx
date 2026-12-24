@@ -1,8 +1,12 @@
+import { publishEvent, signEvent, useRelaysReady } from '../utils/relayPool';
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { SimplePool, Event, getPublicKey, nip04, finalizeEvent } from 'nostr-tools';
+import { SimplePool, Event } from 'nostr-tools';
 import { RELAYS } from '../utils/constants';
-import { bech32Decoder } from '../utils/helperFunctions';
+import { decryptMessage, encryptMessage } from '../utils/messageUtils';
+import { getUserPublicKey } from '../utils/profileUtils';
+import { loadMetadata } from '../utils/metadataLoader';
+import { showCustomToast } from './CustomToast';
 import Loading from './Loading';
 
 interface ConversationProps {
@@ -28,7 +32,6 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [userPubkey, setUserPubkey] = useState<string>('');
-  const [privateKey, setPrivateKey] = useState<string>('');
   const [newMessage, setNewMessage] = useState<string>('');
   const [oldestMessageTimestamp, setOldestMessageTimestamp] = useState<number>(Math.floor(Date.now() / 1000));
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
@@ -36,30 +39,13 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
   const [hasOlderMessages, setHasOlderMessages] = useState(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [modalImage, setModalImage] = useState<string | null>(null);
-  const [isPoolReady, setIsPoolReady] = useState(false);
+  const isPoolReady = useRelaysReady(pool);
 
   useEffect(() => {
-    const fetchUserPubkey = async () => {
-      if (nostrExists) {
-        try {
-          const pubkey = await (window as any).nostr.getPublicKey();
-          setUserPubkey(pubkey);
-        } catch (error) {
-          console.warn("Nostr extension error:", (error as Error).message);
-          const skDecoded = bech32Decoder('nsec', keyValue);
-          const pubkey = getPublicKey(skDecoded);
-          setUserPubkey(pubkey);
-          setPrivateKey(skDecoded.toString('hex'));
-        }
-      } else {
-        const skDecoded = bech32Decoder('nsec', keyValue);
-        const pubkey = getPublicKey(skDecoded);
-        setUserPubkey(pubkey);
-        setPrivateKey(skDecoded.toString('hex'));
-      }
-    };
-
-    fetchUserPubkey();
+    getUserPublicKey(nostrExists ?? false, keyValue).then(setUserPubkey).catch(error => {
+      console.error('Error getting public key:', error);
+      setLoading(false);
+    });
   }, [keyValue, nostrExists]);
 
   const fetchMessages = async (until: number) => {
@@ -85,21 +71,10 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
       ],
       {
         async onevent(event: Event) {
+          gotAnyMessages = true;
           let decryptedContent: string;
           try {
-            if (event.pubkey === userPubkey) {
-              if (nostrExists) {
-                decryptedContent = await (window as any).nostr.nip04.decrypt(id, event.content);
-              } else {
-                decryptedContent = await nip04.decrypt(privateKey, id, event.content);
-              }
-            } else {
-              if (nostrExists) {
-                decryptedContent = await (window as any).nostr.nip04.decrypt(event.pubkey, event.content);
-              } else {
-                decryptedContent = await nip04.decrypt(privateKey, event.pubkey, event.content);
-              }
-            }
+            decryptedContent = await decryptMessage(id, event.content, nostrExists, keyValue);
           } catch (error) {
             console.error("Error decrypting message:", error);
             decryptedContent = "Error decrypting message";
@@ -113,10 +88,10 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           };
 
           setMessages(prevMessages => {
+            if (prevMessages.some(m => m.id === newMessage.id)) return prevMessages;
             const updatedMessages = [...prevMessages, newMessage]
               .sort((a, b) => b.created_at - a.created_at);
             if (updatedMessages.length > 0) {
-              gotAnyMessages = true;
               setHasOlderMessages(true);
               // Store the timestamp of the latest message
               localStorage.setItem(`lastViewedMessage_${userPubkey}`, String(Math.max(...updatedMessages.map(m => m.created_at))));
@@ -133,6 +108,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           }
           setLoading(false);
           setLoadingOlderMessages(false);
+          sub.close();
         },
       }
     );
@@ -142,15 +118,9 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     };
   };
 
-  useEffect(() => {
-    if (pool) {
-      const isReady = RELAYS.every(relay => pool?.ensureRelay(relay));
-      setIsPoolReady(isReady);
-    }
-  }, [pool]);
 
   useEffect(() => {
-    if (!isPoolReady) return;
+    if (!isPoolReady || !userPubkey) return;
     const initialFetch = fetchMessages(Math.floor(Date.now() / 1000));
     
     // Set up a subscription for new messages
@@ -168,11 +138,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
         async onevent(event: Event) {
           let decryptedContent: string;
           try {
-            if (nostrExists) {
-              decryptedContent = await (window as any).nostr.nip04.decrypt(event.pubkey, event.content);
-            } else {
-              decryptedContent = await nip04.decrypt(privateKey, event.pubkey, event.content);
-            }
+            decryptedContent = await decryptMessage(event.pubkey, event.content, nostrExists, keyValue);
           } catch (error) {
             console.error("Error decrypting new message:", error);
             decryptedContent = "Error decrypting message";
@@ -186,6 +152,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           };
 
           setMessages(prevMessages => {
+            if (prevMessages.some(m => m.id === newMessage.id)) return prevMessages;
             const updatedMessages = [newMessage, ...prevMessages];
             // Store the timestamp of the latest message
             localStorage.setItem(`lastViewedMessage_${userPubkey}`, String(Math.max(...updatedMessages.map(m => m.created_at))));
@@ -199,78 +166,30 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
       initialFetch.then(unsubscribe => unsubscribe?.());
       newMessagesSub?.close();
     };
-  }, [pool, isPoolReady, id, userPubkey, nostrExists, privateKey]);
+  }, [pool, isPoolReady, id, userPubkey, nostrExists, keyValue]);
 
   useEffect(() => {
-    const fetchUserMetadata = async () => {
-      if (!pool || !id || !userPubkey) return;
-
-      const sub = pool.subscribeMany(
-        RELAYS,
-        [
-          {
-            kinds: [0],
-            authors: [userPubkey, id],
-          },
-        ],
-        {
-          onevent(event: Event) {
-            try {
-              const metadata = JSON.parse(event.content);
-              setUserMetadata(prev => ({
-                ...prev,
-                [event.pubkey]: {
-                  picture: metadata.picture,
-                  name: metadata.name,
-                },
-              }));
-            } catch (error) {
-              console.error("Error parsing user metadata:", error);
-            }
-          },
-        }
-      );
-
-      return () => {
-        sub.close();
-      };
-    };
-
-    const cleanupPromise = fetchUserMetadata();
-
-    return () => {
-      cleanupPromise.then(cleanup => cleanup?.());
-    };
+    if (!pool || !id || !userPubkey) return;
+    loadMetadata(pool, [userPubkey, id]).then(setUserMetadata);
   }, [pool, id, userPubkey]);
 
   const handleSendMessage = async () => {
     if (!pool || !id || !userPubkey || !newMessage.trim()) return;
 
-    let encryptedContent: string;
-    if (nostrExists) {
-      encryptedContent = await (window as any).nostr.nip04.encrypt(id, newMessage);
-    } else {
-      encryptedContent = await nip04.encrypt(privateKey, id, newMessage);
+    let signedEvent: Event;
+    try {
+      signedEvent = await signEvent({
+        kind: 4,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', id]],
+        content: await encryptMessage(id, newMessage, nostrExists, keyValue),
+      }, nostrExists, keyValue);
+      await publishEvent(pool, signedEvent);
+    } catch (error) {
+      console.error('Error sending message:', error);
+      showCustomToast('Failed to send message. Please try again.', 'error');
+      return;
     }
-
-    let event = {
-      kind: 4,
-      pubkey: userPubkey,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [['p', id]],
-      content: encryptedContent,
-    };
-
-    let signedEvent;
-    if (nostrExists) {
-        signedEvent = await (window as any).nostr.signEvent(event);
-    } else {
-        let sk = keyValue;
-        let skDecoded = bech32Decoder('nsec', sk);
-        signedEvent = finalizeEvent(event, skDecoded);
-    }
-
-    await pool?.publish(RELAYS, signedEvent);
 
     // Add the new message to the messages state
     const newMessageObj: Message = {
@@ -357,7 +276,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
   return (
     <div className="container mx-auto px-4 pt-4 pb-20 md:pb-8">
       <h1 className="text-2xl font-bold mb-4 pb-4">Conversation with {conversationPartner}</h1>
-      <div className="flex mb-4 pb-64">
+      <div className="flex mb-4 pb-[64px]">
         <textarea
           ref={textareaRef}
           value={newMessage}
@@ -374,11 +293,11 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           Send
         </button>
       </div>
-      <div className="space-y-16 mb-16">
+      <div className="space-y-[16px] mb-[16px]">
         {messages.map((message) => (
           <div
             key={message.id}
-            className={`p-16 rounded-xl flex ${
+            className={`p-[16px] rounded-xl flex ${
               message.pubkey === userPubkey
                 ? 'bg-violet-600/20 border border-violet-500/30 ml-auto text-white'
                 : 'card text-white'
@@ -388,11 +307,11 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
               <img
                 src={userMetadata[message.pubkey]?.picture || '/ostrich.png'}
                 alt={userMetadata[message.pubkey]?.name || 'User'}
-                className="w-32 h-32 rounded-full object-cover mr-32"
+                className="w-[32px] h-[32px] rounded-full object-cover mr-[32px]"
               />
             </Link>
             <div className="pl-8">
-              <p>{renderMessageContent(message.content)}</p>
+              {renderMessageContent(message.content)}
               <span className="text-xs text-gray-500">
                 {new Date(message.created_at * 1000).toLocaleString()}
               </span>

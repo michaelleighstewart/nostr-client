@@ -1,8 +1,9 @@
-import { getPublicKey, SimplePool } from "nostr-tools";
+import { Event, Filter, getPublicKey, SimplePool } from "nostr-tools";
 import { bech32Decoder } from "./helperFunctions";
 import { RELAYS } from "./constants";
 import { Metadata } from "./interfaces";
-import { getMetadataFromCache, setMetadataToCache } from './cachingUtils';
+import { loadMetadata } from './metadataLoader';
+import { fetchLatest, toPubkey } from './relayPool';
 
 export async function getNostrPublicKeySafe(): Promise<string | null> {
   try {
@@ -27,6 +28,30 @@ export async function getUserPublicKey(nostrExists: boolean, keyValue: string | 
   throw new Error("Unable to get user public key");
 }
 
+/**
+ * Each follower arrives as their entire follow list, so an uncapped query for a
+ * popular account is hundreds of MB and gets the client rate limited.
+ */
+export const MAX_FOLLOWERS = 200;
+const COUNT_TIMEOUT = 8000;
+
+/** Follower total as display text, e.g. "23686", or "200+" when relays can't count. */
+export async function countFollowers(pool: SimplePool, pubkey: string): Promise<string> {
+  const counts = await Promise.all(RELAYS.map(async url => {
+    // nostr-tools 2.3.2 types this as Filter[] but sends the value as is, and relays want a bare filter
+    const filter = { kinds: [3], '#p': [pubkey] } as unknown as Filter[];
+    const count = pool.ensureRelay(url).then(relay => relay.count(filter, {}));
+    // Relays without NIP-45 support never answer
+    const timeout = new Promise<number>(resolve => setTimeout(() => resolve(0), COUNT_TIMEOUT));
+    return Promise.race([count, timeout]).catch(() => 0);
+  }));
+  const highest = Math.max(...counts);
+  if (highest > 0) return String(highest);
+
+  const followers = await getFollowers(pool, pubkey);
+  return followers.length >= MAX_FOLLOWERS ? `${MAX_FOLLOWERS}+` : String(followers.length);
+}
+
 export async function getFollowers(pool: SimplePool, pubkey: string): Promise<string[]> {
   return new Promise((resolve) => {
     const followers: string[] = [];
@@ -36,6 +61,7 @@ export async function getFollowers(pool: SimplePool, pubkey: string): Promise<st
         {
           kinds: [3],
           '#p': [pubkey],
+          limit: MAX_FOLLOWERS,
         },
       ],
       {
@@ -45,7 +71,7 @@ export async function getFollowers(pool: SimplePool, pubkey: string): Promise<st
           }
         },
         onclose() {
-          resolve(followers);
+          resolve(followers.slice(0, MAX_FOLLOWERS));
         },
       }
     );
@@ -55,95 +81,30 @@ export async function getFollowers(pool: SimplePool, pubkey: string): Promise<st
 export const getFollowing = async (pool: SimplePool, isLoggedIn: boolean, nostrExists: boolean | null, keyValue: string | null, 
   setUserPublicKey: (pk: string) => void, publicKeyOverride: string | null): Promise<string[]> => {
     if (!isLoggedIn) return [];
-      
-    let pk: string = publicKeyOverride ?? "";
-    let followers: string[] = [];
-    if (!publicKeyOverride) {
-      if (nostrExists) { 
-        try {
-          pk = await (window as any).nostr.getPublicKey();
-        }
-        catch (error) {
-          console.log("Error getting public key: ", error);
-        }
-      }
-      else {
-        const sk = keyValue;
-        if (!sk) {
-          return [];
-        }
-        let skDecoded = bech32Decoder('nsec', sk);
-        pk = getPublicKey(skDecoded);
-      }
-    }
-    else {
-    if (publicKeyOverride.startsWith('npub')) {
-      try {
-        pk = bech32Decoder('npub', publicKeyOverride).toString('hex');
-      } catch (error) {
-        console.error("Error decoding npub:", error);
-        return [];
-      }
-    } else {
-      pk = publicKeyOverride;
-    }
-    }
-    if (pk && !followers.includes(pk)) followers.push(pk);
+    const pk = publicKeyOverride ? toPubkey(publicKeyOverride) : await getUserPublicKey(nostrExists ?? false, keyValue);
+    if (!pk) return [];
     setUserPublicKey(pk);
-    return new Promise((resolve) => {
-      pool.subscribeManyEose(
-        RELAYS,
-        [{ authors: [pk], kinds: [3] }],
-        {
-          onevent(event) {
-            followers.push(...event.tags.filter(tag => tag[0] === 'p').map(tag => tag[1]));
-            //resolve(followers);
-          },
-          onclose() {
-            resolve(followers);
-          }
-        }
-      );
-    });
+    const contacts = await fetchLatest(pool, { authors: [pk], kinds: [3] });
+    return [...new Set([pk, ...getFollowedPubkeys(contacts)])];
+}
+
+/** Valid pubkeys in a follow list. One malformed entry makes relays reject the whole query. */
+export function getFollowedPubkeys(contacts: Event | null): string[] {
+  const pubkeys = (contacts?.tags ?? [])
+    .filter(tag => tag[0] === 'p' && /^[0-9a-f]{64}$/.test(tag[1] ?? ''))
+    .map(tag => tag[1]);
+  return [...new Set(pubkeys)];
 }
 
 export const fetchUserMetadata = async (pool: SimplePool | null, userPublicKey: string, 
   setShowOstrich: (show: boolean) => void, setMetadata: React.Dispatch<React.SetStateAction<Record<string, Metadata>>>) => {
   if (!pool || !userPublicKey) return;
 
-    // Check cache first
-    const cachedMetadata = getMetadataFromCache(userPublicKey);
-    if (cachedMetadata) {
-      setMetadata(prevMetadata => ({
-        ...prevMetadata,
-        [userPublicKey]: cachedMetadata
-      }));
-      return;
-    }
-  const events = await pool.querySync(RELAYS, {
-    kinds: [0],
-    authors: [userPublicKey],
-  });
-
-  if (events.length > 0) {
-    const event = events[0];
-    const parsed = JSON.parse(event.content);
-    const metadata: Metadata = {
-      name: parsed.name || parsed.display_name || parsed.username || '',
-      about: parsed.about || '',
-      picture: parsed.picture || '',
-      nip05: parsed.nip05 || '',
-    };
-    setMetadata((cur) => ({
-      ...cur,
-      [userPublicKey]: metadata,
-    }));
-    setMetadataToCache(userPublicKey, metadata);
-
-    if (!metadata.name) {
-      setShowOstrich(true);
-    }
-  } else {
+  const metadata = (await loadMetadata(pool, [userPublicKey]))[userPublicKey];
+  if (metadata) {
+    setMetadata(cur => ({ ...cur, [userPublicKey]: metadata }));
+  }
+  if (!metadata?.name) {
     setShowOstrich(true);
   }
 };

@@ -1,12 +1,11 @@
 
+import { fetchLatest, publishEvent, signEvent, useRelaysReady } from '../utils/relayPool';
 import { SimplePool } from "nostr-tools";
-import { bech32Decoder, getBase64 } from "../utils/helperFunctions";
-import { getPublicKey, finalizeEvent } from 'nostr-tools';
-import { RELAYS } from "../utils/constants";
+import { uploadFile } from "../utils/helperFunctions";
 import { useState, useEffect, useRef } from "react";
 import Loading from "./Loading";
 import { showCustomToast } from "./CustomToast";
-import { API_URLS } from "../utils/apiConstants";
+import { queueBatchJob } from "../utils/apiConstants";
 import { getUserPublicKey } from "../utils/profileUtils";
 import { setMetadataToCache } from "../utils/cachingUtils";
 
@@ -15,57 +14,39 @@ interface EditProfileProps {
     pool: SimplePool | null;
     nostrExists: boolean | null;
 }
-export interface Metadata {
-    name?: string;
-    about?: string;
-    picture?: string;
-    nip05?: string;
-  }
 
 const EditProfile : React.FC<EditProfileProps> = (props: EditProfileProps) => {
     const [name, setName] = useState<string|undefined>('');
     const [about, setAbout] = useState<string|undefined>('');
     const [picture, setPicture] = useState<string|undefined>('');
     const [lightningAddress, setLightningAddress] = useState<string|undefined>('');
+    const [existingProfile, setExistingProfile] = useState<Record<string, unknown> | null>(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [uploadingPicture, setUploadingPicture] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const [isPoolReady, setIsPoolReady] = useState(false);
+    const isPoolReady = useRelaysReady(props.pool);
 
-    useEffect(() => {
-        if (props.pool) {
-          Promise.all(RELAYS.map(relay => props.pool!.ensureRelay(relay))).then(() => setIsPoolReady(true));
-        }
-    }, [props.pool]);
 
     useEffect(() => {
         if (!isPoolReady) return;
         setLoading(true);
         const fetchData = async() => {
-            let authors = [];
-            let pk = await getUserPublicKey(props.nostrExists ?? false, props.keyValue);
-            authors.push(pk);
-            const subMeta = props.pool?.subscribeMany(RELAYS, [
-                {
-                kinds: [0],
-                authors: authors,
-                },
-            ],
-            {
-                onevent(event) {
-                const metadata = JSON.parse(event.content) as Metadata;
-                setName(metadata.name);
-                setAbout(metadata.about);
-                setPicture(metadata.picture);
-                setLightningAddress(metadata.nip05);
+            try {
+                const pk = await getUserPublicKey(props.nostrExists ?? false, props.keyValue);
+                const latest = await fetchLatest(props.pool!, { kinds: [0], authors: [pk] });
+                const metadata = latest ? JSON.parse(latest.content) : {};
+                setExistingProfile(metadata);
+                setName(metadata.name || '');
+                setAbout(metadata.about || '');
+                setPicture(metadata.picture || '');
+                setLightningAddress(metadata.lud16 || metadata.nip05 || '');
+            } catch (error) {
+                console.error("Error loading profile:", error);
+                showCustomToast("Couldn't load your profile. Please refresh and try again.", "error");
+            } finally {
                 setLoading(false);
-                },
-                oneose() {
-                    subMeta?.close();
-                    setLoading(false);
-                }
-            });
+            }
         }
         fetchData();
       }, [props.nostrExists, isPoolReady, props.keyValue, props.pool]);
@@ -79,23 +60,10 @@ const EditProfile : React.FC<EditProfileProps> = (props: EditProfileProps) => {
     
         setUploadingPicture(true);
         try {
-            const base64File = await getBase64(file); // Convert file to base64
-            const contentType = file.type; // Get the MIME type of the file
-        
-            const response = await fetch(API_URLS.FILE_UPLOAD, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({ file: base64File, contentType })
-            });
-          
-            const data = await response.json();
-            const dataObj = JSON.parse(data.body);
-            setPicture(dataObj.url); // Update the picture state with the S3 URL
+            setPicture(await uploadFile(file));
         } catch (error) {
             console.error('Error uploading picture:', error);
-            showCustomToast("Failed to upload picture. Please try again.");
+            showCustomToast("Failed to upload picture. Please try again.", "error");
         } finally {
             setUploadingPicture(false);
         }
@@ -104,65 +72,40 @@ const EditProfile : React.FC<EditProfileProps> = (props: EditProfileProps) => {
     async function saveProfile() {
         setSaving(true);
         if (!props.pool) {
-            showCustomToast("Pool is not initialized");
+            showCustomToast("Pool is not initialized", "error");
             setSaving(false);
             return;
         }
+        if (!existingProfile) {
+            // Saving now would replace the profile with only what's on this form
+            showCustomToast("Your profile hasn't loaded yet. Please refresh and try again.", "error");
+            setSaving(false);
+            return;
+        }
+        // A profile is replaced whole, so carry over the fields this form doesn't show
         const profile = {
+            ...existingProfile,
             name: name,
             about: about,
             picture: picture,
-            nip05: lightningAddress
+            lud16: lightningAddress
         }
         try {
-            if (props.nostrExists) {
-                let event = {
-                  kind: 0,
-                  created_at: Math.floor(Date.now() / 1000),
-                  tags: [],
-                  content: JSON.stringify(profile),
-                }
-                const eventToSend = await (window as any).nostr.signEvent(event);
-                await props.pool.publish(RELAYS, eventToSend);
-              }
-              else {
-                let sk = props.keyValue;
-                let skDecoded = bech32Decoder('nsec', sk);
-                let pk = getPublicKey(skDecoded);
-                let event = {
-                  kind: 0,
-                  pubkey: pk,
-                  created_at: Math.floor(Date.now() / 1000),
-                  tags: [],
-                  content: JSON.stringify(profile),
-                }
-                let eventFinal = finalizeEvent(event, skDecoded);
-                await props.pool.publish(RELAYS, eventFinal);
-              }
-
-              const userPubkey = await getUserPublicKey(props.nostrExists ?? false, props.keyValue);
-              setMetadataToCache(userPubkey, profile);
-              const response = await fetch(`${API_URLS.API_URL}batch-processor`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  type: 'user_metadata_processor',
-                  params: {
-                    pubkeys: [userPubkey]
-                  }
-                }),
-              });
-          
-              if (!response.ok) {
-                console.log('Failed to request user metadata update');
-              }
+            const signedEvent = await signEvent({
+                kind: 0,
+                created_at: Math.floor(Date.now() / 1000),
+                tags: [],
+                content: JSON.stringify(profile),
+            }, props.nostrExists, props.keyValue);
+            await publishEvent(props.pool, signedEvent);
+            setExistingProfile(profile);
+            setMetadataToCache(signedEvent.pubkey, profile);
+            queueBatchJob('user_metadata_processor', { pubkeys: [signedEvent.pubkey] });
 
             showCustomToast("Profile updated successfully!");
         } catch (error) {
             console.error("Error saving profile:", error);
-            showCustomToast("Failed to update profile. Please try again.");
+            showCustomToast("Failed to update profile. Please try again.", "error");
         } finally {
             setSaving(false);
         }
@@ -213,7 +156,7 @@ const EditProfile : React.FC<EditProfileProps> = (props: EditProfileProps) => {
                     </button>
                     {uploadingPicture && <div className="h-screen"><Loading vCentered={false} /></div>}
                     {picture && !uploadingPicture && (
-                        <img src={picture} alt="Profile" className="mt-2 w-80 h-80 object-cover rounded-full" />
+                        <img src={picture} alt="Profile" className="mt-2 w-[80px] h-[80px] object-cover rounded-full" />
                     )}
                 </div>
                 <div className="pb-6">

@@ -3,11 +3,10 @@ import { Network } from 'vis-network';
 import { DataSet } from 'vis-data';
 import { SimplePool, nip19 } from 'nostr-tools';
 import Loading from './Loading';
-import { getFollowing, getUserPublicKey } from '../utils/profileUtils';
-import { RELAYS } from '../utils/constants';
-import { API_URLS } from '../utils/apiConstants';
-import { ArrowPathIcon, UserIcon } from '@heroicons/react/24/outline';
-import { showCustomToast } from "./CustomToast";
+import { getFollowedPubkeys, getUserPublicKey } from '../utils/profileUtils';
+import { fetchLatest, toPubkey } from '../utils/relayPool';
+import { loadMetadata } from '../utils/metadataLoader';
+import { UserIcon } from '@heroicons/react/24/outline';
 import { Link } from 'react-router-dom';
 import { UserPlusIcon, UserMinusIcon } from '@heroicons/react/24/solid';
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
@@ -30,9 +29,6 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
   const [followingFollowingData, setFollowingFollowingData] = useState<{[key: string]: string[]}>({});
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
   const [metadata, setMetadata] = useState<{[key: string]: any}>({});
-  const [progress, setProgress] = useState<number>(0);
-  const [totalUsers, setTotalUsers] = useState<number>(0);
-  const [needsSynchronization, setNeedsSynchronization] = useState(false);
   const [visibleNodesLimit, _setVisibleNodesLimit] = useState<number>(10);
   const [_hasMoreNodes, setHasMoreNodes] = useState<boolean>(false);
   const [_nodeWithMoreData, setNodeWithMoreData] = useState<string | null>(null);
@@ -43,6 +39,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
   const [isSecondDegreeFollow, setIsSecondDegreeFollow] = useState<boolean>(false);
   const [allFollows, setAllFollows] = useState<{[key: string]: string[]}>({});
   const [followingList, setFollowingList] = useState<string[]>([]);
+  const [ownPubkey, setOwnPubkey] = useState<string>('');
   const [isFollowing, setIsFollowing] = useState<boolean>(false);
   const [isMessageDialogOpen, setIsMessageDialogOpen] = useState<boolean>(false);
 
@@ -97,7 +94,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
     if (!expandedNodes.has(nodeId)) {
       const nodeNpub = nip19.npubEncode(nodeId);
       try {
-        const apiGraphData = await fetchSocialGraphFromAPI(nodeNpub, 1);
+        const apiGraphData = await fetchSocialGraph(nodeNpub);
         if (apiGraphData) {
           //michael - removed updating graph until user initiates
           //updateGraphWithNewData(apiGraphData, nodeId);
@@ -230,7 +227,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
     const nodeNpub = nip19.npubEncode(nodeId);
     
     try {
-      const apiGraphData = await fetchSocialGraphFromAPI(nodeNpub, 1);
+      const apiGraphData = await fetchSocialGraph(nodeNpub);
       if (apiGraphData) {
         updateGraphWithNewData(apiGraphData, nodeId, newLimit);
         setAllFollows(prevAllFollows => ({
@@ -250,25 +247,8 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
       if (!pool) return;
       const pubkey = await getUserPublicKey(nostrExists ?? false, keyValue);
       
-      const followingListSubscription = pool.subscribeManyEose(
-        RELAYS,
-        [{ kinds: [3], authors: [pubkey] }],
-        {
-          onevent(event) {
-            const following = event.tags
-              .filter(tag => tag[0] === 'p')
-              .map(tag => tag[1]);
-            setFollowingList(following);
-          },
-          onclose() {
-            // Handle subscription close if needed
-          }
-        }
-      );
-  
-      return () => {
-        followingListSubscription?.close();
-      };
+      setOwnPubkey(pubkey);
+      setFollowingList(getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [pubkey] })));
     };
   
     fetchFollowingList();
@@ -293,16 +273,14 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
   }
   };
 
-  const fetchSocialGraphFromAPI = async (npub: string, degrees: number = 2) => {
-    const response = await fetch(`${API_URLS.API_URL}social-graph?npub=${npub}&degrees=${degrees}`);
-    if (response.status === 404) {
-      setNeedsSynchronization(true);
-      return null;
-    }
-    if (!response.ok) {
-      throw new Error('Failed to fetch social graph data');
-    }
-    return await response.json();
+  const fetchSocialGraph = async (npub: string) => {
+    if (!pool) throw new Error('Not connected to any relays');
+    const pubkey = toPubkey(npub)!;
+    const follows = getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [pubkey] }))
+      .filter(pk => pk !== pubkey);
+    const profiles = await loadMetadata(pool, [pubkey, ...follows]);
+    const toUser = (pk: string) => ({ pubkey: pk, name: profiles[pk]?.name, picture: profiles[pk]?.picture });
+    return { user: toUser(pubkey), follows: follows.map(toUser) };
   };
 
   const updateGraph = useCallback(() => {
@@ -378,13 +356,11 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
         return;
       }
 
-      const followingFollowingMap: {[key: string]: string[]} = {};
-    
       try {
         const userPubkey = await getUserPublicKey(nostrExists ?? false, keyValue)
         const userNpub = nip19.npubEncode(userPubkey);
 
-        const apiGraphData = await fetchSocialGraphFromAPI(userNpub, 1);
+        const apiGraphData = await fetchSocialGraph(userNpub);
 
         if (apiGraphData) {
           const nodes = new DataSet();
@@ -396,7 +372,6 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
             ...prevAllFollows,
             [userPubkey]: apiGraphData.follows.map((follow: any) => follow.pubkey)
           }));
-          const followingFollowingMap: {[key: string]: string[]} = {};
           const metadataMap: {[key: string]: any} = {};
           if (!nodes.get(apiGraphData.user.pubkey)) {
             nodes.add({
@@ -434,30 +409,12 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
               name: follow.name,
               picture: follow.picture
             };
-
-            if (follow.follows) {
-              followingFollowingMap[follow.pubkey] = follow.follows.map((ff: { pubkey: any; }) => ff.pubkey);
-            }
           }
 
           setFollowingFollowingData(prevData => ({
             ...prevData,
             [apiGraphData.user.pubkey]: apiGraphData.follows.map((follow: any) => follow.pubkey)
           }));
-          for (const follow of apiGraphData.follows) {
-            if (follow.follows) {
-              for (const followFollow of follow.follows) {
-                if (!metadataMap[followFollow.pubkey]) {
-                  metadataMap[followFollow.pubkey] = {
-                    name: followFollow.name,
-                    picture: followFollow.picture
-                  };
-                }
-              }
-            }
-          }
-
-          setFollowingFollowingData(followingFollowingMap);
           setMetadata(metadataMap);
           setGraphData({ nodes, edges });
           setLoading(false);
@@ -469,71 +426,6 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
           // Set the initial following count for the root node
           setNodeFollowCounts({
             [apiGraphData.user.pubkey]: apiGraphData.follows.length
-          });
-        } else {
-          const following = await getFollowing(pool, true, nostrExists ?? false, keyValue ?? "", () => {}, null);
-      
-          const uniqueFollowing = Array.from(new Set(following));
-
-          await Promise.all(
-            uniqueFollowing.map(async (pubkey) => {
-              let followers = await getFollowing(pool, true, nostrExists ?? false, keyValue ?? "", () => {}, pubkey);
-              followers = followers.filter(follower => follower !== pubkey);
-              followingFollowingMap[pubkey] = followers;
-            })
-          );
-        
-          setFollowingFollowingData(followingFollowingMap);
-
-          const allPubkeys = new Set([userPubkey, ...uniqueFollowing]);
-          Object.values(followingFollowingMap).forEach(followers => {
-            followers.forEach(follower => allPubkeys.add(follower));
-          });
-      
-          setTotalUsers(allPubkeys.size);
-          const { metadata: metadataRetrieved } = await fetchMetadata(Array.from(allPubkeys));
-          setMetadata(metadataRetrieved);
-
-          const nodes = new DataSet();
-          
-          if (!nodes.get(userPubkey)) {
-            nodes.add({
-              id: userPubkey,
-              label: `${metadataRetrieved[userPubkey]?.name || 'Unknown'} (You)`,
-              shape: 'circularImage',
-              image: metadataRetrieved[userPubkey]?.picture || '/ostrich.png',
-              size: 30,
-              font: { color: 'white' }
-            } as any);
-          }
-          
-          uniqueFollowing.forEach((pubkey: string) => {
-            if (!nodes.get(pubkey)) {
-              nodes.add({
-                id: pubkey,
-                label: metadataRetrieved[pubkey]?.name || nip19.npubEncode(pubkey).slice(0, 8),
-                shape: 'circularImage',
-                image: metadataRetrieved[pubkey]?.picture || '/ostrich.png',
-                size: 20,
-                font: { color: 'white' }
-              } as any);
-            }
-          });
-      
-          const edges = new DataSet(
-            uniqueFollowing.map((pubkey: string) => ({ from: userPubkey, to: pubkey, id: `${userPubkey}-${pubkey}` }))
-          );
-      
-          setGraphData({ nodes, edges });
-          setLoading(false);
-
-          // Set the root node as the selected node on first load
-          const rootNode = nodes.get(userPubkey);
-          setSelectedNode(rootNode);
-          
-          // Set the initial following count for the root node
-          setNodeFollowCounts({
-            [userPubkey]: uniqueFollowing.length
           });
         }
       } catch (err) {
@@ -612,78 +504,6 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
     }
   }, [network, graphData]);
 
-  const fetchMetadata = async (pubkeys: string[]) => {
-    const metadata: { [key: string]: any } = {};
-    const chunkSize = 100;
-    const subs: ReturnType<SimplePool['subscribeManyEose']>[] = [];
-  
-    const chunks = [];
-    for (let i = 0; i < pubkeys.length; i += chunkSize) {
-      chunks.push(pubkeys.slice(i, i + chunkSize));
-    }
-  
-    for (const chunk of chunks) {
-      await new Promise<void>((resolve) => {
-        const sub = pool?.subscribeManyEose(
-          RELAYS,
-          [{ kinds: [0], authors: chunk }],
-          {
-            onevent(event) {
-              try {
-                if (!metadata[event.pubkey]) {
-                  const eventMetadata = JSON.parse(event.content);
-                  metadata[event.pubkey] = {
-                    name: eventMetadata.name || 'Unknown',
-                    picture: eventMetadata.picture || ''
-                  };
-                  setProgress(prev => prev + 1);
-                }
-              } catch (error) {
-                console.error("Error parsing metadata:", error);
-              }
-            },
-            onclose() {
-              resolve();
-            }
-          }
-        );
-        if (sub) subs.push(sub);
-      });
-    }
-    return { metadata, subs };
-  };
-
-  const handleSynchronize = async () => {
-    const userPubkey = await getUserPublicKey(nostrExists ?? false, keyValue);
-    const userNpub = nip19.npubEncode(userPubkey);
-  
-    try {
-      const response = await fetch(`${API_URLS.API_URL}batch-processor`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          type: 'social_graph_processor',
-          params: {
-            npub: userNpub,
-            fill_missing: true
-          }
-        }),
-      });
-  
-      if (!response.ok) {
-        throw new Error('Failed to synchronize social graph');
-      }
-  
-      showCustomToast('Social graph synchronization started. This may take a few minutes.', 'success');
-      setNeedsSynchronization(false);
-    } catch (error) {
-      console.error('Error synchronizing social graph:', error);
-      showCustomToast('Failed to synchronize social graph. Please try again.', 'error');
-    }
-  };
-
   const handleImageClick = (imageSrc: string) => {
     setModalImage(imageSrc);
   };
@@ -693,9 +513,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
       <div className="h-screen flex flex-col items-center justify-center">
         <Loading vCentered={false} />
         <p className="mt-2 text-sm text-gray-500">
-          {progress && totalUsers && ((progress / totalUsers) * 100) > 100
-            ? "Please wait..."
-            : `Loading social graph: ${progress && totalUsers && ((progress / totalUsers) * 100).toFixed(1)}%`}
+          Loading social graph...
         </p>
       </div>
     );
@@ -707,31 +525,15 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
 
   return (
     <div className="pt-4 pb-20 md:pb-8">
-      {needsSynchronization && (
-        <div className="card absolute bottom-0 left-0 right-0 p-4 z-10">
-          <p className="text-center mb-2">
-            We have not yet synchronized an optimized social graph for your account. Once generated, we can further improve your Nostr experience on Ghostcopywrite.
-          </p>
-          <div className="flex justify-center py-8">
-            <button
-              onClick={handleSynchronize}
-              className="btn-primary flex items-center justify-center"
-            >
-              <ArrowPathIcon className="h-5 w-5 mr-2 p-y" />
-              Synchronize now
-            </button>
-          </div>
-        </div>
-      )}
       <div ref={networkRef} style={{ height: '600px', width: '100%', border: 'solid', color: 'light-gray' }}></div>
-      {!needsSynchronization && selectedNode && (
+      {selectedNode && (
         <div className="card mt-4 p-4 justify-center">
           <div className="pt-4 pb-4 flex flex-col items-center">
             <h3 className="text-xl font-bold mb-2 text-center">{selectedNode.label}</h3>
             <img 
               src={selectedNode.image} 
               alt={selectedNode.label} 
-              className="w-64 h-64 rounded-full object-cover mb-2 cursor-pointer" 
+              className="w-[64px] h-[64px] rounded-full object-cover mb-2 cursor-pointer" 
               onClick={() => handleImageClick(selectedNode.image)}
             />
             <Link 
@@ -741,6 +543,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
               <UserIcon className="h-5 w-5 mr-2" />
               View Profile
             </Link>
+            {selectedNode.id !== ownPubkey && (
             <div className="flex space-x-4">
               {!isFollowing ? (
                 <button
@@ -767,6 +570,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
                 Message
               </button>
             </div>
+            )}
           </div>
           <div className="flex flex-col space-y-4 rounded-lg relative my-4">
             <div className="border border-[var(--color-border)] p-4 rounded-lg py-4">

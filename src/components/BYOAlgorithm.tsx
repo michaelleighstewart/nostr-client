@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { SimplePool } from 'nostr-tools';
 import Loading from './Loading';
-import { API_URLS } from '../utils/apiConstants';
+import { AlgorithmSettings, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
 import { showCustomToast } from "./CustomToast";
-import { createAuthHeader } from '../utils/authUtils';
 import { getUserPublicKey } from '../utils/profileUtils';
 import { PlusCircleIcon } from '@heroicons/react/24/outline';
 
@@ -11,16 +10,6 @@ interface BYOAlgorithmProps {
   keyValue: string;
   pool: SimplePool | null;
   nostrExists: boolean | null;
-}
-
-interface AlgorithmSettings {
-  algoId: string;
-  name: string;
-  byoDegrees: number;
-  byoPosts: boolean;
-  byoReposts: boolean;
-  byoReplies: boolean;
-  basedOn: string;
 }
 
 const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) => {
@@ -42,37 +31,10 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
   }, [nostrExists, keyValue]);
 
   useEffect(() => {
-    const fetchAlgorithms = async () => {
-      if (!userPublicKey) return;
-
-      try {
-        const authHeader = await createAuthHeader('GET', '/byo-algo', nostrExists ?? false, keyValue);
-        const response = await fetch(`${API_URLS.API_URL}byo-algo?userId=${userPublicKey}`, {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + authHeader,
-          },
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data && Array.isArray(data.algos) && data.algos.length > 0) {
-            setAlgorithms([...data.algos]);
-            setSelectedAlgorithm(data.algos[0].id);
-          }
-        } else if (response.status !== 404) {
-          throw new Error('Failed to fetch algorithms');
-        }
-      } catch (error) {
-        console.error('Error fetching algorithms:', error);
-        showCustomToast('Failed to fetch algorithms.', 'error');
-      }
-    };
-
-    if (userPublicKey) {
-      fetchAlgorithms();
-    }
+    if (!userPublicKey) return;
+    const saved = getAlgorithms(userPublicKey);
+    setAlgorithms(saved);
+    setSelectedAlgorithm(saved[0]?.algoId ?? null);
   }, [userPublicKey]);
 
   const handleSettingChange = (setting: keyof AlgorithmSettings, value: number | boolean | string) => {
@@ -93,7 +55,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
     }
   };
 
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = () => {
     if (!userPublicKey) return;
   
     const algorithmToSave = isCreatingNew ? algorithms[algorithms.length - 1] : algorithms.find(algo => algo.algoId === selectedAlgorithm);
@@ -105,34 +67,11 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
     }
   
     try {
-      const authHeader = await createAuthHeader(isCreatingNew ? 'POST' : 'PATCH', '/byo-algo', nostrExists ?? false, keyValue);
-      const response = await fetch(API_URLS.API_URL + 'byo-algo', {
-        method: isCreatingNew ? 'POST' : 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + authHeader,
-        },
-        body: JSON.stringify({
-          userId: userPublicKey,
-          ...algorithmToSave,
-          ...(isCreatingNew ? {} : { id: algorithmToSave.algoId }),
-        }),
-      });
-  
-      if (response.ok) {
-        const savedAlgorithm = await response.json();
-        showCustomToast('Algorithm saved successfully!', 'success');
-        if (isCreatingNew) {
-          setAlgorithms(prevAlgorithms => [savedAlgorithm.data.algorithm, ...prevAlgorithms.filter(algo => algo.algoId !== 'new')]);
-        } else {
-          setAlgorithms(prevAlgorithms => prevAlgorithms.map(algo => 
-            algo.algoId === selectedAlgorithm ? savedAlgorithm.data.algorithm : algo
-          ));
-        }
-        setIsCreatingNew(false);
-      } else {
-        throw new Error('Failed to save algorithm');
-      }
+      const saved = saveAlgorithm(userPublicKey, algorithmToSave);
+      setAlgorithms(getAlgorithms(userPublicKey));
+      setSelectedAlgorithm(saved.algoId);
+      setIsCreatingNew(false);
+      showCustomToast('Algorithm saved successfully!', 'success');
     } catch (error) {
       console.error('Error saving algorithm:', error);
       showCustomToast('Failed to save algorithm. Please try again.', 'error');
@@ -200,7 +139,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
     )}
       {(algorithms.length > 0 || isCreatingNew) && (
         <div className="space-y-6">
-          <div className="py-8">
+          <div className="py-2">
             <label className="block text-sm font-medium mb-2">Algorithm Name*</label>
             <input
               type="text"
@@ -211,7 +150,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
             />
             {nameError && <p className="text-red-500 text-sm mt-1">{nameError}</p>}
           </div>
-          <div className="py-8">
+          <div className="py-2">
             <label className="block text-sm font-medium mb-2">Based On</label>
             <select
               value={currentAlgorithm.basedOn}
@@ -221,7 +160,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
               <option value="Following">Following</option>
             </select>
           </div>
-          <div className="py-8">
+          <div className="py-2">
             <label className="block text-sm font-medium mb-2">Degrees of Separation</label>
             <input
               type="number"
@@ -251,7 +190,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, nostrExists }) =>
               ))}
             </div>
           </div>
-          <div className="flex space-x-4 pt-16">
+          <div className="flex space-x-4 pt-4">
             <button
               onClick={handleSaveSettings}
               className="btn-primary flex-1 mr-2"
