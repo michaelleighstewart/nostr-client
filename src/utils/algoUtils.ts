@@ -1,5 +1,5 @@
 import { Filter, SimplePool } from 'nostr-tools';
-import { AlgorithmSettings } from './algoStorage';
+import { AlgorithmSettings, validPeople } from './algoStorage';
 import { Connection, getSecondDegree } from './followGraph';
 import { getPublicFeedAuthors } from './publicFeed';
 
@@ -15,6 +15,7 @@ export interface FeedSource {
 export async function getFeedSource(
   pool: SimplePool, algorithm: AlgorithmSettings | null, pubkey: string, following: string[]
 ): Promise<FeedSource> {
+  if (algorithm?.people?.length) return { authors: validPeople(algorithm.people), connections: [], isPublic: false };
   if (!following.some(followed => followed !== pubkey)) {
     const authors = [...new Set([...following, ...await getPublicFeedAuthors(pool)])];
     return { authors, connections: [], isPublic: true };

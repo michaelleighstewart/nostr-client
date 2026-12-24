@@ -24,6 +24,8 @@ export interface AlgorithmSettings {
   maxPerPerson: number;
   /** How far back to look when ranking */
   windowHours: number;
+  /** Hex pubkeys picked by hand. When there are any, notes come only from them and byoDegrees is ignored. */
+  people?: string[];
 }
 
 /** Newest first, from people you follow. Also fills in settings that older saved algorithms lack. */
@@ -39,6 +41,20 @@ export const DEFAULT_ALGORITHM: AlgorithmSettings = {
   maxPerPerson: 0,
   windowHours: 24,
 };
+
+/** The usable pubkeys in a list, once each. One malformed entry makes relays reject the whole query. */
+export function validPeople(people: unknown): string[] {
+  if (!Array.isArray(people)) return [];
+  return [...new Set(people.filter((pk): pk is string => typeof pk === 'string' && /^[0-9a-f]{64}$/.test(pk)))];
+}
+
+/** A new algorithm for the group another page passed along as `{ people, name? }`, or null if there isn't one. */
+export function draftFromState(state: unknown): AlgorithmSettings | null {
+  const { people, name } = (state ?? {}) as { people?: unknown; name?: unknown };
+  const valid = validPeople(people);
+  if (valid.length === 0) return null;
+  return { ...DEFAULT_ALGORITHM, name: typeof name === 'string' ? name.trim() : '', people: valid };
+}
 
 const storageKey = (pubkey: string) => `byoAlgorithms_${pubkey}`;
 

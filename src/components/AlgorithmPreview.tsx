@@ -40,13 +40,14 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
 
   // Kept between changes, so moving a slider re-ranks without asking the relays again
   const following = useRef<Promise<string[]>>();
-  const sources = useRef(new Map<number, Promise<FeedSource>>());
+  const sources = useRef(new Map<string, Promise<FeedSource>>());
   const windows = useRef(new Map<string, Promise<Event[]>>());
   const engagement = useRef(new Map<string, Engagement>());
 
   // The name doesn't affect the result
-  const { byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours } = algorithm;
-  const settings = JSON.stringify({ byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours });
+  const { people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours } = algorithm;
+  const settings = JSON.stringify({ people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours });
+  const sourceKey = people?.length ? people.join() : String(byoDegrees);
 
   useEffect(() => {
     if (!pool || !isPoolReady) return;
@@ -56,11 +57,11 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
       try {
         following.current ??= getFollowing(pool, true, null, null, () => {}, pubkey);
         const followed = await following.current;
-        if (!sources.current.has(byoDegrees)) {
-          sources.current.set(byoDegrees, getFeedSource(pool, algorithm, pubkey, followed));
+        if (!sources.current.has(sourceKey)) {
+          sources.current.set(sourceKey, getFeedSource(pool, algorithm, pubkey, followed));
         }
-        const source = await sources.current.get(byoDegrees)!;
-        const key = `${byoDegrees}:${windowHours}`;
+        const source = await sources.current.get(sourceKey)!;
+        const key = `${sourceKey}:${windowHours}`;
         if (!windows.current.has(key)) windows.current.set(key, fetchWindow(pool, source.authors, windowHours));
         const window = await windows.current.get(key)!;
         if (cancelled) return;

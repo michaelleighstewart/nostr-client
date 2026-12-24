@@ -68,14 +68,17 @@ function App() {
     </div>
   );
 
-  function AppContent() {
+  // Called rather than rendered as a component: one defined in here would be a new
+  // component each time, so every page would lose its state whenever App updates
+  function renderContent() {
     if (!pool) return (<Loading vCentered={false}></Loading>)
     if (nostrExists === null) return (<Loading vCentered={false}></Loading>)
 
       return (
         <div className="min-h-screen">
           <NavBar keyValue={key} setKey={handleSetKey} nostrExists={nostrExists} pool={pool} isLoggedIn={isLoggedIn} />
-          <main className="max-w-2xl mx-auto px-4">
+          {/* Start pages afresh when the user signs in or out */}
+          <main key={String(isLoggedIn)} className="max-w-2xl mx-auto px-4">
             <Routes>
               <Route index element={<Home keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="edit-profile" element={requireLogin(<EditProfile keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
@@ -104,7 +107,7 @@ function App() {
       <DefaultHelmet />
       <div className="min-h-screen">
         <Router>
-          <AppContent />
+          {renderContent()}
         </Router>
         <ToastContainer 
           position="bottom-right"
