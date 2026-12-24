@@ -2,7 +2,7 @@ import { bech32 } from 'bech32';
 import { Buffer } from 'buffer';
 import { RELAYS } from "../utils/constants";
 import { LightningAddress } from "@getalby/lightning-tools";
-import { SimplePool } from "nostr-tools";
+import { Event, SimplePool } from "nostr-tools";
 import { getMetadataFromCache } from "./cachingUtils";
 import { API_URLS } from "./apiConstants";
 import { fetchLatest, publishEvent, signEvent } from "./relayPool";
@@ -141,21 +141,22 @@ export async function sendMessage(
   message: string,
   setPosting: React.Dispatch<React.SetStateAction<boolean>>,
   setMessage: React.Dispatch<React.SetStateAction<string>>
-): Promise<boolean> {
-  if (!pool) return false;
+): Promise<Event | null> {
+  if (!pool) return null;
   setPosting(true);
   try {
-    await publishEvent(pool, await signEvent({
+    const event = await signEvent({
       kind: 1,
       created_at: Math.floor(Date.now() / 1000),
       tags: [],
       content: message,
-    }, nostrExists, keyValue));
+    }, nostrExists, keyValue);
+    await publishEvent(pool, event);
     setMessage('');
-    return true;
+    return event;
   } catch (error) {
     console.error("Error sending message: ", error);
-    return false;
+    return null;
   } finally {
     setPosting(false);
   }

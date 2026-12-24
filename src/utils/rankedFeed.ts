@@ -2,6 +2,7 @@ import { Event, SimplePool, verifyEvent } from 'nostr-tools';
 import { AlgorithmSettings } from './algoStorage';
 import { RELAYS } from './constants';
 import { ExtendedEvent } from './interfaces';
+import { queryFast } from './relayPool';
 import { Engagement, RankedNote, eligibleNotes, needsEngagement, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
 import { topicMatcher } from './topics';
 
@@ -73,7 +74,7 @@ export async function attachRelated(pool: SimplePool, events: Event[]): Promise<
     ids.forEach(id => { if (id && /^[0-9a-f]{64}$/.test(id) && !known.has(id)) wanted.add(id); });
   }
   if (wanted.size > 0) {
-    (await pool.querySync(RELAYS, { ids: [...wanted] })).forEach(event => known.set(event.id, event));
+    (await queryFast(pool, { ids: [...wanted] }, found => found >= wanted.size)).forEach(event => known.set(event.id, event));
   }
 
   const find = (id: string | undefined) => {

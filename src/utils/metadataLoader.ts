@@ -1,7 +1,7 @@
 import { SimplePool } from 'nostr-tools';
-import { RELAYS } from './constants';
 import { getMetadataFromCache, normalizeMetadata, setMetadataToCache } from './cachingUtils';
 import { Metadata } from './interfaces';
+import { queryFast } from './relayPool';
 
 const BATCH_DELAY = 50;
 const BATCH_SIZE = 200;
@@ -18,7 +18,7 @@ function flush(pool: SimplePool) {
 
   for (let i = 0; i < pubkeys.length; i += BATCH_SIZE) {
     const chunk = pubkeys.slice(i, i + BATCH_SIZE);
-    pool.querySync(RELAYS, { kinds: [0], authors: chunk }).catch(() => []).then(events => {
+    queryFast(pool, { kinds: [0], authors: chunk }).catch(() => []).then(events => {
       const newest = new Map<string, { created_at: number; content: string }>();
       events.forEach(event => {
         const existing = newest.get(event.pubkey);

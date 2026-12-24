@@ -9,9 +9,11 @@ const VideoEmbed: React.FC<VideoEmbedProps> = ({ url }) => {
     <div className="video-embed">
       <video
         controls
+        preload="metadata"
+        playsInline
         width="100%"
         height="auto"
-        className="rounded-lg shadow-lg"
+        className="rounded-xl mt-2 max-h-[32rem] bg-black"
       >
         <source src={url} type="video/mp4" />
         <source src={url} type="video/avi" />

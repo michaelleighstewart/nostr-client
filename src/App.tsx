@@ -1,6 +1,6 @@
 import './App.css';
 
-import { BrowserRouter as Router, Routes, Route, Link } from "react-router-dom";
+import { BrowserRouter as Router, Routes, Route, Link, useLocation } from "react-router-dom";
 import Home from "./components/Home";
 import EditProfile from "./components/EditProfile";
 import Profile from "./components/Profile";
@@ -16,8 +16,7 @@ import Search from "./components/Search";
 import NavBar from "./components/NavBar";
 import BYOAlgorithm from "./components/BYOAlgorithm";
 import SharedAlgorithmPage from './components/SharedAlgorithmPage';
-import SocialGraph from './components/SocialGraph';
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { Suspense, lazy, useState, useEffect, useLayoutEffect, useMemo, useCallback } from "react";
 
 import { QueuedPool, toPubkey } from './utils/relayPool';
 import { getNostrPublicKeySafe, getUserPublicKey } from './utils/profileUtils';
@@ -29,6 +28,18 @@ import Loading from './components/Loading';
 import { validatePrivateKey } from './utils/helperFunctions';
 import { HelmetProvider } from 'react-helmet-async';
 import DefaultHelmet from './components/DefaultHelmet';
+
+// The drawing library is larger than the rest of the app, so it only loads with the page that needs it
+const SocialGraph = lazy(() => import('./components/SocialGraph'));
+
+/** New pages start at the top. The feed looks after its own position. */
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    if (pathname !== '/') window.scrollTo(0, 0);
+  }, [pathname]);
+  return null;
+}
 
 function App() {
   const pool = useMemo(() => new QueuedPool(), []);
@@ -95,6 +106,7 @@ function App() {
           <NavBar keyValue={key} setKey={handleSetKey} nostrExists={nostrExists} pool={pool} isLoggedIn={isLoggedIn} />
           {/* Start pages afresh when the user signs in or out */}
           <main key={String(isLoggedIn)} className="max-w-2xl mx-auto px-4">
+            <Suspense fallback={<Loading vCentered={false} />}>
             <Routes>
               <Route index element={<Home keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="edit-profile" element={requireLogin(<EditProfile keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
@@ -114,6 +126,7 @@ function App() {
               <Route path="byo-algorithm" element={requireLogin(<BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="algorithm/:naddr" element={<SharedAlgorithmPage pool={pool} isLoggedIn={isLoggedIn} />} />
             </Routes>
+            </Suspense>
           </main>
         </div>
       );
@@ -124,6 +137,7 @@ function App() {
       <DefaultHelmet />
       <div className="min-h-screen">
         <Router>
+          <ScrollToTop />
           {renderContent()}
         </Router>
         <ToastContainer 

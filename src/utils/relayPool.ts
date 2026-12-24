@@ -1,4 +1,4 @@
-import { Event, Filter, SimplePool, finalizeEvent, nip19 } from 'nostr-tools';
+import { Event, Filter, SimplePool, finalizeEvent, nip19, verifyEvent } from 'nostr-tools';
 import { useEffect, useState } from 'react';
 import { RELAYS } from './constants';
 import { bech32Decoder } from './helperFunctions';
@@ -8,12 +8,37 @@ type SubCloser = ReturnType<SimplePool['subscribeMany']>;
 
 // Relays reject clients that hold too many subscriptions open at once
 // ("too many concurrent REQs"), so anything above this waits its turn.
+// Counted per relay, so one that hangs doesn't use up the others' turns.
 const MAX_ACTIVE_SUBSCRIPTIONS = 10;
 const PUBLISH_TIMEOUT = 8000;
 
+// Checking signatures in WebAssembly is about ten times faster. JavaScript does it until that has loaded.
+let verify: (event: Event) => boolean = verifyEvent;
+Promise.all([import('nostr-tools/wasm'), import('nostr-wasm/gzipped')])
+  .then(async ([wasm, { initNostrWasm }]) => {
+    wasm.setNostrWasm(await initNostrWasm());
+    verify = wasm.verifyEvent;
+  })
+  .catch(error => console.warn('Checking signatures without WebAssembly:', error));
+
 export class QueuedPool extends SimplePool {
-  private active = 0;
-  private waiting: (() => void)[] = [];
+  verifyEvent = ((event: Event) => verify(event)) as SimplePool['verifyEvent'];
+  private active = new Map<string, number>();
+  private waiting: { relays: string[]; start: () => void }[] = [];
+
+  private hasRoom = (relays: string[]) => relays.every(relay => (this.active.get(relay) ?? 0) < MAX_ACTIVE_SUBSCRIPTIONS);
+
+  private count(relays: string[], change: number) {
+    relays.forEach(relay => this.active.set(relay, (this.active.get(relay) ?? 0) + change));
+  }
+
+  private startWaiting() {
+    for (const next of [...this.waiting]) {
+      if (!this.waiting.includes(next) || !this.hasRoom(next.relays)) continue;
+      this.waiting = this.waiting.filter(w => w !== next);
+      next.start();
+    }
+  }
 
   subscribeMany(relays: string[], filters: Filter[], params: SubscribeManyParams): SubCloser {
     let inner: SubCloser | null = null;
@@ -24,22 +49,22 @@ export class QueuedPool extends SimplePool {
       if (finished) return;
       finished = true;
       if (started) {
-        this.active--;
-        this.waiting.shift()?.();
+        this.count(relays, -1);
+        this.startWaiting();
       }
       params.onclose?.(reasons);
     };
 
     const start = () => {
       started = true;
-      this.active++;
+      this.count(relays, 1);
       inner = super.subscribeMany(relays, filters, { ...params, onclose: finish });
     };
 
-    if (this.active < MAX_ACTIVE_SUBSCRIPTIONS) {
+    if (this.hasRoom(relays)) {
       start();
     } else {
-      this.waiting.push(start);
+      this.waiting.push({ relays, start });
     }
 
     return {
@@ -47,7 +72,7 @@ export class QueuedPool extends SimplePool {
         if (started) {
           inner?.close();
         } else {
-          this.waiting = this.waiting.filter(w => w !== start);
+          this.waiting = this.waiting.filter(w => w.start !== start);
           finish(['closed before starting']);
         }
       }
@@ -87,6 +112,66 @@ export function useRelaysReady(pool: SimplePool | null): boolean {
   }, [pool]);
 
   return ready;
+}
+
+const QUERY_TIMEOUT = 8000;
+/** How long to wait for slower relays once one has answered */
+const GRACE = 800;
+
+/** Relays that didn't answer the last thing they were asked */
+const struggling = new Set<string>();
+
+/** False when finding nothing says more about the relays than about what's on them. */
+export const areRelaysAnswering = (): boolean => RELAYS.some(relay => !struggling.has(relay));
+
+/** Asks one relay. Never rejects. */
+export function queryRelay(pool: SimplePool, relay: string, filter: Filter): Promise<{ events: Event[]; answered: boolean }> {
+  return new Promise(resolve => {
+    const events: Event[] = [];
+    let finished = false;
+    const askedAt = Date.now();
+    const sub = pool.subscribeMany([relay], [filter], {
+      maxWait: QUERY_TIMEOUT,
+      onevent: event => { events.push(event); },
+      oneose() {
+        // nostr-tools also calls this when it runs out of patience
+        finished = Date.now() - askedAt < QUERY_TIMEOUT;
+        sub.close();
+      },
+      // A relay that can't be reached or refuses also reports the end, but gives its own reason
+      onclose: reasons => {
+        const answered = finished && reasons[0] === 'closed by caller';
+        if (answered) struggling.delete(relay);
+        else struggling.add(relay);
+        resolve({ events, answered });
+      }
+    });
+  });
+}
+
+/**
+ * Asks every relay, without letting a slow one hold up the rest. Use querySync or
+ * fetchLatest where missing something matters. `enough` can end it sooner.
+ */
+export function queryFast(pool: SimplePool, filter: Filter, enough?: (found: number) => boolean): Promise<Event[]> {
+  return new Promise(resolve => {
+    const found = new Map<string, Event>();
+    const left = new Set(RELAYS);
+    let anyAnswered = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      clearTimeout(timer);
+      resolve([...found.values()]);
+    };
+    RELAYS.forEach(relay => queryRelay(pool, relay, filter).then(({ events, answered }) => {
+      events.forEach(event => found.set(event.id, event));
+      left.delete(relay);
+      anyAnswered ||= answered;
+      const nobodyWorthWaitingFor = anyAnswered && [...left].every(other => struggling.has(other));
+      if (left.size === 0 || nobodyWorthWaitingFor || enough?.(found.size)) finish();
+      else if (answered) timer ??= setTimeout(finish, GRACE);
+    }));
+  });
 }
 
 /**

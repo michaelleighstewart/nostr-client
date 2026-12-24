@@ -73,7 +73,7 @@ module.exports = {
           20: "20px",
           24: "24px",
           48: "48px",
-          full: "50%",
+          full: "9999px",
         },
         lineHeight: {
           inherit: "inherit",

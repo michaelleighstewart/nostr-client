@@ -1,4 +1,4 @@
-import { Filter, SimplePool } from 'nostr-tools';
+import { SimplePool } from 'nostr-tools';
 import { AlgorithmSettings, validPeople } from './algoStorage';
 import { Connection, getSecondDegree } from './followGraph';
 import { getPublicFeedAuthors } from './publicFeed';
@@ -23,17 +23,6 @@ export async function getFeedSource(
   if (!algorithm || algorithm.byoDegrees < 2) return { authors: following, connections: [], isPublic: false };
   const connections = await getSecondDegree(pool, pubkey, following);
   return { authors: [...following, ...connections.map(c => c.pubkey)], connections, isPublic: false };
-}
-
-export function buildFeedFilter(
-  algorithm: AlgorithmSettings | null, authors: string[], since: number, until: number
-): Filter {
-  const kinds = [5]; // deletions
-  if (!algorithm || algorithm.byoPosts || algorithm.byoReplies) kinds.push(1);
-  if (!algorithm || algorithm.byoReposts) kinds.push(6);
-  // Relays can't tell posts from replies, so ask for extra when one will be thrown away
-  const discardsSome = !!algorithm && algorithm.byoPosts !== algorithm.byoReplies;
-  return { kinds, authors, since, until, limit: discardsSome ? 30 : 5 };
 }
 
 /** NIP-10: marked tags first, then the older convention where the last e tag is the parent. */

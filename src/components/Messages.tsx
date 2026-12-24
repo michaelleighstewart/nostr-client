@@ -107,7 +107,7 @@ const Messages: React.FC<MessagesProps> = ({ keyValue, pool, nostrExists }) => {
           <Link
             key={group.pubkey}
             to={`/conversation/${group.pubkey}`}
-            className="card block p-4 hover:bg-[var(--color-bg-card)]/80 transition-colors mb-2"
+            className="card block p-4 hover:bg-white/5 transition-colors mb-2"
           >
             <div className="flex items-center pl-[16px] pr-[16px]">
               {group.userInfo?.picture && (
