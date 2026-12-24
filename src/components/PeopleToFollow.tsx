@@ -38,8 +38,8 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
     const [searchingPeople, setSearchingPeople] = useState(false);
     const [currentIndex, setCurrentIndex] = useState(0);
     const [hashtags, setHashtags] = useState<string[]>(["bitcoin", "btc", "nostr", "crypto", "food", "travel"]);
-    const carouselRef = useRef<HTMLDivElement>(null);
-    const contentRefs = useRef<(HTMLDivElement | null)[]>([]);
+    const [activeSlide, setActiveSlide] = useState<HTMLDivElement | null>(null);
+    const [carouselHeight, setCarouselHeight] = useState<number>();
     const [showOstrich, setShowOstrich] = useState(false);
     const location = useLocation();
     const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
@@ -110,6 +110,7 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
         if (!poolRef.current) return;
     
         setPeopleToFollow([]);
+        setCurrentIndex(0);
         setSearchingPeople(true);
         
         const peopleSubscription = poolRef.current.subscribeManyEose(RELAYS, 
@@ -166,16 +167,14 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
         return () => clearInterval(timer);
     }, [peopleToFollow]);
 
+    // Size the carousel to the slide on show, so a long post on another slide doesn't
+    // leave empty space below it. Observed because images change the height as they load.
     useEffect(() => {
-        if (carouselRef.current) {
-            const currentContentRef = contentRefs.current[currentIndex];
-            if (currentContentRef) {
-                currentContentRef.style.height = 'auto';
-                const height = currentContentRef.scrollHeight;
-                currentContentRef.style.height = `${height}px`;
-            }
-        }
-    }, [currentIndex]);
+        if (!activeSlide) return;
+        const observer = new ResizeObserver(() => setCarouselHeight(activeSlide.offsetHeight));
+        observer.observe(activeSlide);
+        return () => observer.disconnect();
+    }, [activeSlide]);
 
     const handleTouchStart = (e: React.TouchEvent) => {
         setTouchStart(e.targetTouches[0].clientX);
@@ -320,20 +319,20 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
                         ))}
                     </div>
                     <div 
-                        ref={carouselRef} 
-                        className="overflow-hidden"
+                        className="overflow-hidden transition-[height] duration-300 ease-in-out"
+                        style={{ height: carouselHeight }}
                         onTouchStart={handleTouchStart}
                         onTouchMove={handleTouchMove}
                         onTouchEnd={handleTouchEnd}
                     >
                     <div 
-                        className="flex transition-transform duration-300 ease-in-out" 
+                        className="flex items-start transition-transform duration-300 ease-in-out" 
                         style={{ 
                             transform: `translateX(${touchEnd && touchStart ? (touchEnd - touchStart) - (currentIndex * 100) : -currentIndex * 100}%)` 
                         }}
                         >
                             {peopleToFollow.map((person, index) => (
-                                <div key={index} className="w-full flex-shrink-0 p-4">
+                                <div key={index} ref={index === currentIndex ? setActiveSlide : undefined} className="w-full flex-shrink-0 p-4">
                                     <div className="flex items-center mb-4 pb-[16px]">
                                         <Link to={`/profile/${person.npub}`}>
                                             {person.picture ? (
@@ -375,12 +374,7 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
                                             </button>
                                         </div>
                                     </div>
-                                    <div 
-                                        ref={el => contentRefs.current[index] = el} 
-                                        className="overflow-y-auto transition-height duration-300 ease-in-out"
-                                    >
-                                        <p className="text-gray-500">{renderContent(person.content || '')}</p>
-                                    </div>
+                                    <p className="text-gray-500 break-words">{renderContent(person.content || '')}</p>
                                 </div>
                             ))}
                         </div>
