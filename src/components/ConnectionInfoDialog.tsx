@@ -1,6 +1,7 @@
 import React from 'react';
 import { UserCircleIcon, ArrowRightIcon } from '@heroicons/react/24/solid';
 import { LinkIcon } from '@heroicons/react/24/solid';
+import { ConnectionInfo } from '../utils/interfaces';
 
 interface ConnectionInfoDialogProps {
   isOpen: boolean;
@@ -10,13 +11,7 @@ interface ConnectionInfoDialogProps {
     picture: string;
     about: string;
   };
-  connectionInfo: {
-    degree: number;
-    connectedThrough?: {
-      name: string;
-      picture: string;
-    };
-  } | null;
+  connectionInfo: ConnectionInfo | null;
 }
 
 const ConnectionInfoDialog: React.FC<ConnectionInfoDialogProps> = ({ isOpen, onClose, user, connectionInfo }) => {
@@ -43,9 +38,9 @@ const ConnectionInfoDialog: React.FC<ConnectionInfoDialogProps> = ({ isOpen, onC
           {connectionInfo && (
             <div className="text-left bg-[var(--color-bg-input)] rounded-lg p-4 mb-4">
               <p className="text-sm text-gray-300 mb-2">
-                {connectionInfo.degree === 1
-                  ? "You are directly connected to this user."
-                  : `This user is a ${connectionInfo.degree}${connectionInfo.degree === 2 ? 'nd' : 'rd'} degree connection.`}
+                {connectionInfo.degree === 1 ? 'You follow this person.'
+                  : connectionInfo.degree === 2 ? 'Someone you follow follows this person.'
+                  : 'This person is not in your network.'}
               </p>
               {connectionInfo.connectedThrough && (
                 <div className="flex items-center gap-2 mt-3">
@@ -66,6 +61,11 @@ const ConnectionInfoDialog: React.FC<ConnectionInfoDialogProps> = ({ isOpen, onC
                   )}
                   <span className="text-xs font-medium text-white">{user.name}</span>
                 </div>
+              )}
+              {!!connectionInfo.reasons?.length && (
+                <ul className="list-disc pl-5 mt-3 text-sm text-gray-300">
+                  {connectionInfo.reasons.map(reason => <li key={reason}>{reason}</li>)}
+                </ul>
               )}
             </div>
           )}

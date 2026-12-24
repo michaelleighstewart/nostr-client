@@ -1,20 +1,27 @@
 import { Filter, SimplePool } from 'nostr-tools';
 import { AlgorithmSettings } from './algoStorage';
 import { Connection, getSecondDegree } from './followGraph';
+import { getPublicFeedAuthors } from './publicFeed';
 
 export interface FeedSource {
   authors: string[];
   /** Second-degree people in `authors`, and who connects them to the user */
   connections: Connection[];
+  /** The user follows nobody, so these are the public feed's authors */
+  isPublic: boolean;
 }
 
 /** Whose notes the feed is made of. Only needs working out once per algorithm. */
 export async function getFeedSource(
   pool: SimplePool, algorithm: AlgorithmSettings | null, pubkey: string, following: string[]
 ): Promise<FeedSource> {
-  if (!algorithm || algorithm.byoDegrees < 2) return { authors: following, connections: [] };
+  if (!following.some(followed => followed !== pubkey)) {
+    const authors = [...new Set([...following, ...await getPublicFeedAuthors(pool)])];
+    return { authors, connections: [], isPublic: true };
+  }
+  if (!algorithm || algorithm.byoDegrees < 2) return { authors: following, connections: [], isPublic: false };
   const connections = await getSecondDegree(pool, pubkey, following);
-  return { authors: [...following, ...connections.map(c => c.pubkey)], connections };
+  return { authors: [...following, ...connections.map(c => c.pubkey)], connections, isPublic: false };
 }
 
 export function buildFeedFilter(

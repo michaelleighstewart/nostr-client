@@ -17,6 +17,18 @@ export type ExtendedEvent = {
   rootEvent: ExtendedEvent | null;
 }
 
+/** Why a note is in the feed */
+export interface ConnectionInfo {
+  /** Steps from the user: 1 is someone they follow. Missing if there is no known link. */
+  degree?: number;
+  connectedThrough?: {
+    name: string;
+    picture: string;
+  };
+  /** What the user's algorithm ranked the note on, strongest first */
+  reasons?: string[];
+}
+
 export interface Metadata {
   name?: string;
   about?: string;

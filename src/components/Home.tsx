@@ -4,7 +4,7 @@ import { nip19, SimplePool } from "nostr-tools";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import NotesList from "./NotesList";
 import { UploadError, uploadFile, sendMessage } from "../utils/helperFunctions";
-import { ExtendedEvent, Metadata, User } from "../utils/interfaces";
+import { ConnectionInfo, ExtendedEvent, Metadata, User } from "../utils/interfaces";
 import Loading from "./Loading";
 import { fetchUserMetadata, getFollowing, getUserPublicKey } from "../utils/profileUtils";
 import { fetchData } from '../utils/noteUtils';
@@ -17,12 +17,15 @@ import { Link } from 'react-router-dom';
 import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache } from '../utils/cachingUtils';
 import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
 import { FeedSource, buildFeedFilter, getFeedSource } from '../utils/algoUtils';
+import { attachRelated, fetchWindow, rankWindow } from '../utils/rankedFeed';
+import { RankedNote, isRanked } from '../utils/ranking';
 import { loadMetadata } from '../utils/metadataLoader';
 import { getPublicFeedAuthors } from '../utils/publicFeed';
 
 // How far back to look, in seconds, widening until there is enough to show
 const TIME_RANGES = [[0, 3600], [3600, 21600], [21600, 86400], [86400, 604800]];
 const NOTES_PER_LOAD = 5;
+const RANKED_PER_LOAD = 15;
 
 interface HomeProps {
   keyValue: string;
@@ -48,6 +51,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     const videoInputRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const [followers, setFollowers] = useState<string[]>([]);
+    const followingRef = useRef<string[]>([]);
     const [byoAlgo, setByoAlgo] = useState<AlgorithmSettings[]>([]);
     const [selectedAlgorithm, setSelectedAlgorithm] = useState<AlgorithmSettings | null>(null);
     const isLoggedIn = useMemo(() => props.nostrExists || !!props.keyValue, [props.nostrExists, props.keyValue]);
@@ -57,6 +61,9 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     const [connections, setConnections] = useState<Map<string, string>>(new Map());
     // What the feed on screen was built from, so Load More continues the same feed
     const feedRef = useRef<FeedSource & { algorithm: AlgorithmSettings | null }>();
+    // Ranked notes still to be shown, best first
+    const rankedRef = useRef<RankedNote[]>([]);
+    const [reasons, setReasons] = useState<Map<string, string[]>>(new Map());
     // Goes up with each load, so results from a feed the user has left are dropped
     const loadIdRef = useRef(0);
     const isPoolReady = useRelaysReady(props.pool);
@@ -79,24 +86,36 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
       }
     }, [props.pool, isLoggedIn]);
 
-    const calculateConnectionInfo = useCallback((notePubkey: string) => {
-      if (followers.includes(notePubkey)) return { degree: 1 };
-      const via = connections.get(notePubkey);
-      if (!via) return null;
+    const calculateConnectionInfo = useCallback((note: ExtendedEvent): ConnectionInfo | null => {
+      const why = reasons.get(note.id);
+      if (followers.includes(note.pubkey)) return { degree: 1, reasons: why };
+      const via = connections.get(note.pubkey);
+      if (!via) return why ? { reasons: why } : null;
       return {
         degree: 2,
+        reasons: why,
         connectedThrough: {
           name: metadata[via]?.name || `${nip19.npubEncode(via).slice(0, 12)}...`,
           picture: metadata[via]?.picture || ''
         }
       };
-    }, [followers, connections, metadata]);
+    }, [followers, connections, metadata, reasons]);
 
     const loadFeedMetadata = useCallback((notes: ExtendedEvent[], via: Map<string, string>) => {
       batchFetchMetadata([...new Set(notes.flatMap(note =>
         [note.pubkey, note.repostedEvent?.pubkey, note.repliedEvent?.pubkey, note.rootEvent?.pubkey, via.get(note.pubkey)]
           .filter((pk): pk is string => !!pk)))]);
     }, [batchFetchMetadata]);
+
+    /** Takes the next notes off the ranked list and shows them below the ones already there. */
+    const showNextRanked = useCallback(async (pool: SimplePool, via: Map<string, string>, isCurrent: () => boolean) => {
+      const next = rankedRef.current.splice(0, RANKED_PER_LOAD);
+      const notes = await attachRelated(pool, next.map(({ event }) => event));
+      if (!isCurrent()) return;
+      setReasons(prev => new Map([...prev, ...next.map(({ event, reasons }): [string, string[]] => [event.id, reasons])]));
+      setStreamedEvents(prev => [...prev, ...notes]);
+      loadFeedMetadata(notes, via);
+    }, [loadFeedMetadata]);
 
     /** Loads the feed. Pass null for the plain following feed; omit to reload the current one. */
     const fetchFollowingAndData = useCallback(async (algorithm?: AlgorithmSettings | null) => {
@@ -116,7 +135,6 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
               return null;
             })
           : null;
-        let isPublicFeed = !pk;
         if (pk) {
           const algorithms = getAlgorithms(pk);
           if (activeAlgorithm === undefined) activeAlgorithm = algorithms[0] ?? null;
@@ -124,21 +142,29 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           setByoAlgo(algorithms);
           setSelectedAlgorithm(activeAlgorithm);
           const following = await getFollowing(props.pool, true, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
-          isPublicFeed = !following.some(followed => followed !== pk);
-          source = isPublicFeed
-            ? { authors: [...new Set([...following, ...await getPublicFeedAuthors(props.pool)])], connections: [] }
-            : await getFeedSource(props.pool, activeAlgorithm, pk, following);
+          source = await getFeedSource(props.pool, activeAlgorithm, pk, following);
           if (!isCurrent()) return;
           setFollowers(following);
+          followingRef.current = following;
         } else {
           activeAlgorithm = null;
-          source = { authors: await getPublicFeedAuthors(props.pool), connections: [] };
+          source = { authors: await getPublicFeedAuthors(props.pool), connections: [], isPublic: true };
           if (!isCurrent()) return;
         }
-        setShowingPublicFeed(!!pk && isPublicFeed);
+        setShowingPublicFeed(!!pk && source.isPublic);
         feedRef.current = { ...source, algorithm: activeAlgorithm };
         const via = new Map(source.connections.map(c => [c.pubkey, c.via]));
         setConnections(via);
+
+        if (activeAlgorithm && isRanked(activeAlgorithm)) {
+          const window = await fetchWindow(props.pool, source.authors, activeAlgorithm.windowHours);
+          const ranked = await rankWindow(props.pool, window, activeAlgorithm, followingRef.current, new Map());
+          if (!isCurrent()) return;
+          rankedRef.current = ranked;
+          setStreamedEvents([]);
+          await showNextRanked(props.pool, via, isCurrent);
+          return;
+        }
 
         const showNotes = (notes: ExtendedEvent[]) => {
           if (!isCurrent() || notes.length === 0) return;
@@ -176,7 +202,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           setLoading(false);
         }
       }
-    }, [props.pool, isPoolReady, isLoggedIn, props.nostrExists, loadFeedMetadata]);
+    }, [props.pool, isPoolReady, isLoggedIn, props.nostrExists, loadFeedMetadata, showNextRanked]);
 
     const selectFeed = (algorithm: AlgorithmSettings | null) => {
       setSelectedAlgorithm(algorithm);
@@ -209,6 +235,13 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
       const loadId = loadIdRef.current;
       const isCurrent = () => loadId === loadIdRef.current;
       setLoadingMore(true);
+
+      if (feed.algorithm && isRanked(feed.algorithm)) {
+        if (rankedRef.current.length === 0) showCustomToast("That's everything from this time window");
+        await showNextRanked(props.pool, connections, isCurrent);
+        if (isCurrent()) setLoadingMore(false);
+        return;
+      }
 
       const oldest = Math.min(...streamedEvents.map(e => e.created_at));
       const known = new Set(streamedEvents.map(e => e.id));
