@@ -15,6 +15,7 @@ import Note from "./components/Note";
 import Search from "./components/Search";
 import NavBar from "./components/NavBar";
 import BYOAlgorithm from "./components/BYOAlgorithm";
+import SharedAlgorithmPage from './components/SharedAlgorithmPage';
 import SocialGraph from './components/SocialGraph';
 import { useState, useEffect, useMemo, useCallback } from "react";
 
@@ -96,6 +97,7 @@ function App() {
               <Route path="note/:id" element={<Note pool={pool} nostrExists={nostrExists} keyValue={key} />} />
               <Route path="search" element={<Search pool={pool} nostrExists={nostrExists} keyValue={key} />} />
               <Route path="byo-algorithm" element={requireLogin(<BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
+              <Route path="algorithm/:naddr" element={<SharedAlgorithmPage pool={pool} isLoggedIn={isLoggedIn} />} />
             </Routes>
           </main>
         </div>

@@ -4,7 +4,11 @@ import { SimplePool, nip19 } from 'nostr-tools';
 import { PlusCircleIcon, UserCircleIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import Loading from './Loading';
 import AlgorithmPreview from './AlgorithmPreview';
-import { AlgorithmSettings, DEFAULT_ALGORITHM, RankingWeights, deleteAlgorithm, draftFromState, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
+import ShareAlgorithm from './ShareAlgorithm';
+import { AlgorithmSettings, DEFAULT_ALGORITHM, RankingWeights, deleteAlgorithm, draftFromState, getAlgorithms, getSyncState, saveAlgorithm } from '../utils/algoStorage';
+import { INCLUDES, LEVELS, LOOK_BACK, SIGNALS } from '../utils/algoDescription';
+import { SharedAlgorithm, fetchOwnShared, stopSharing } from '../utils/algoShare';
+import { Account, pullAlgorithms, syncAlgorithms } from '../utils/algoSync';
 import { isNewestFirst, isRanked } from '../utils/ranking';
 import { addTopics } from '../utils/topics';
 import { showCustomToast } from './CustomToast';
@@ -45,23 +49,6 @@ const STARTING_POINTS: { description: string; settings: Partial<AlgorithmSetting
   },
   { description: 'Everything in order, with no ranking', settings: { name: 'Newest first' } },
 ];
-
-const SIGNALS: { key: keyof RankingWeights; label: string }[] = [
-  { key: 'recency', label: 'Newer notes' },
-  { key: 'network', label: 'Responses from people I follow' },
-  { key: 'replies', label: 'Replies' },
-  { key: 'zaps', label: 'Zaps' },
-  { key: 'reposts', label: 'Reposts' },
-  { key: 'likes', label: 'Likes' },
-  { key: 'quiet', label: "People who don't post often" },
-];
-const LEVELS = ['Off', 'Low', 'Medium', 'High'];
-
-const INCLUDES = [
-  { key: 'byoPosts', label: 'Posts' },
-  { key: 'byoReposts', label: 'Reposts' },
-  { key: 'byoReplies', label: 'Replies' },
-] as const;
 
 const TOPIC_LISTS = [
   { key: 'boost', label: 'Show more about', placeholder: 'bitcoin, #art, world cup' },
@@ -139,6 +126,11 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
   const [choosingStart, setChoosingStart] = useState(false);
   // Topics typed but not added yet, which saving adds too
   const [typed, setTyped] = useState(NOTHING_TYPED);
+  // Whether the user's Nostr account has everything that's saved here
+  const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'pending'>('synced');
+  // The public copy of the algorithm being edited: null if there is none, undefined until known
+  const [shared, setShared] = useState<SharedAlgorithm | null>();
+  const isPoolReady = useRelaysReady(pool);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -167,12 +159,58 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
       });
   }, [nostrExists, keyValue]);
 
+  // Pick up algorithms made on other devices
+  useEffect(() => {
+    if (!pool || !isPoolReady || !userPublicKey) return;
+    let cancelled = false;
+    const before = getAlgorithms(userPublicKey);
+    pullAlgorithms({ pool, pubkey: userPublicKey, nostrExists, keyValue }).then(() => {
+      if (cancelled) return;
+      const after = getAlgorithms(userPublicKey);
+      setAlgorithms(after);
+      setSyncStatus(prev => (prev === 'syncing' ? prev : getSyncState(userPublicKey).pending ? 'pending' : 'synced'));
+      // Leave the one being edited alone if it's new or has been changed
+      setDraft(prev => {
+        if (!prev) return after[0] ?? null;
+        const isUntouched = before.some(a => JSON.stringify(a) === JSON.stringify(prev));
+        return isUntouched ? after.find(a => a.algoId === prev.algoId) ?? after[0] ?? null : prev;
+      });
+    });
+    return () => { cancelled = true; };
+  }, [pool, isPoolReady, userPublicKey, nostrExists]);
+
+  const savedId = draft && draft.algoId !== 'new' ? draft.algoId : null;
+  useEffect(() => {
+    setShared(undefined);
+    if (!pool || !isPoolReady || !userPublicKey || !savedId) return;
+    let cancelled = false;
+    fetchOwnShared(pool, userPublicKey, savedId).then(found => { if (!cancelled) setShared(found); });
+    return () => { cancelled = true; };
+  }, [pool, isPoolReady, userPublicKey, savedId]);
+
   if (error) {
     return <div className="card p-8 mt-4 text-center text-red-400 text-sm">Couldn't load your algorithms. Please refresh to try again.</div>;
   }
   if (!userPublicKey) {
     return <Loading vCentered={false} />;
   }
+
+  const account: Account | null = pool && { pool, pubkey: userPublicKey, nostrExists, keyValue };
+
+  /** Copies what's saved here to the user's Nostr account. The browser's copy is safe either way. */
+  const sync = async (done: string) => {
+    setSyncStatus('syncing');
+    try {
+      if (!account) throw new Error('Not connected to any relays');
+      await syncAlgorithms(account);
+      showCustomToast(done);
+    } catch (err) {
+      console.error('Error saving to Nostr account:', err);
+      showCustomToast("Saved in this browser, but couldn't update your Nostr account.", 'error');
+    }
+    setAlgorithms(getAlgorithms(userPublicKey));
+    setSyncStatus(getSyncState(userPublicKey).pending ? 'pending' : 'synced');
+  };
 
   /** Moves on to another algorithm, or none. */
   const edit = (algorithm: AlgorithmSettings | null) => {
@@ -200,26 +238,53 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
     if (!draft) return;
     try {
       const saved = saveAlgorithm(userPublicKey, { ...withTopics(draft, typed), name: draft.name.trim() });
-      setAlgorithms(getAlgorithms(userPublicKey));
-      edit(saved);
-      showCustomToast('Algorithm saved. Choose it at the top of your feed.', 'success');
+      const updated = getAlgorithms(userPublicKey);
+      setAlgorithms(updated);
+      edit(updated.find(a => a.algoId === saved.algoId) ?? saved);
+      sync('Algorithm saved. Choose it at the top of your feed.');
     } catch (err) {
       console.error('Error saving algorithm:', err);
       showCustomToast('Failed to save algorithm. Please try again.', 'error');
     }
   };
 
-  const handleDelete = () => {
-    if (!draft || !window.confirm(`Delete "${draft.name}"?`)) return;
+  const handleDelete = async () => {
+    if (!draft) return;
+    const link = shared?.algorithm ? ' Its share link will stop working.' : '';
+    if (!window.confirm(`Delete "${draft.name}"?${link}`)) return;
+    if (shared?.algorithm && account) {
+      try {
+        setShared(await stopSharing(account, draft.algoId, shared));
+      } catch (err) {
+        console.error('Error stopping sharing:', err);
+        showCustomToast("Couldn't stop sharing it, so it wasn't deleted. Please try again.", 'error');
+        return;
+      }
+    }
     deleteAlgorithm(userPublicKey, draft.algoId);
     const remaining = getAlgorithms(userPublicKey);
     setAlgorithms(remaining);
     edit(remaining[0] ?? null);
+    sync('Algorithm deleted');
   };
+
+  const syncNote = syncStatus === 'syncing'
+    ? <p className="text-sm text-gray-400 mb-4" role="status">Updating your Nostr account...</p>
+    : syncStatus === 'pending' && (
+      <p className="text-sm text-gray-400 mb-4" role="status">
+        Some changes are only in this browser.{' '}
+        <button onClick={() => sync('Saved to your Nostr account')} className="text-violet-400 hover:text-violet-300">
+          Save to your Nostr account
+        </button>
+      </p>
+    );
+  const saved = savedId ? algorithms.find(a => a.algoId === savedId) : undefined;
+  const hasUnsavedChanges = !!saved && (JSON.stringify(saved) !== JSON.stringify(draft) || !!typed.boost.trim() || !!typed.mute.trim());
 
   if (!draft || choosingStart) {
     return (
       <div className="pt-4 pb-20 md:pb-8 px-4 max-w-2xl mx-auto">
+        {syncNote}
         <h1 className="text-lg font-bold mb-1">Build your own feed</h1>
         <p className="text-sm text-gray-400 mb-4">Pick a starting point. You can change everything about it.</p>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -244,6 +309,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
 
   return (
     <div className="pt-4 pb-20 md:pb-8 px-4 max-w-2xl mx-auto">
+      {syncNote}
       {!isNew && (
         <div className="mb-4">
           <label htmlFor="algorithm" className="block text-sm font-medium mb-2">Select Algorithm</label>
@@ -410,10 +476,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
                 onChange={e => update({ windowHours: Number(e.target.value) })}
                 className="input-field"
               >
-                <option value={6}>6 hours</option>
-                <option value={24}>1 day</option>
-                <option value={72}>3 days</option>
-                <option value={168}>1 week</option>
+                {LOOK_BACK.map(({ hours, label }) => <option key={hours} value={hours}>{label}</option>)}
               </select>
             </div>
           )}
@@ -430,6 +493,17 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
             ? <button onClick={() => edit(algorithms[0] ?? null)} className="btn-secondary flex-1">Cancel</button>
             : <button onClick={handleDelete} className="btn-secondary flex-1">Delete</button>}
         </div>
+        <p className="text-sm text-gray-400">Your algorithms are saved to your Nostr account, encrypted so only you can read them.</p>
+        {saved && account && (
+          <ShareAlgorithm
+            key={saved.algoId}
+            algorithm={saved}
+            hasUnsavedChanges={hasUnsavedChanges}
+            account={account}
+            shared={shared}
+            onChange={setShared}
+          />
+        )}
       </div>
       {!includesNothing && !hasNobody && <AlgorithmPreview algorithm={draft} pool={pool} pubkey={userPublicKey} />}
     </div>
