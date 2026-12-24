@@ -13,6 +13,7 @@ import { showCustomToast } from "./CustomToast";
 import { PhotoIcon, VideoCameraIcon } from '@heroicons/react/24/solid';
 import NoteCard from "./NoteCard";
 import { Helmet } from 'react-helmet-async';
+import { Link } from 'react-router-dom';
 import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache } from '../utils/cachingUtils';
 import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
 import { FeedSource, buildFeedFilter, getFeedSource } from '../utils/algoUtils';
@@ -51,6 +52,8 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     const [selectedAlgorithm, setSelectedAlgorithm] = useState<AlgorithmSettings | null>(null);
     const isLoggedIn = useMemo(() => props.nostrExists || !!props.keyValue, [props.nostrExists, props.keyValue]);
     const keyValueRef = useRef<string | null>(props.keyValue);
+    // Signed in, but with nobody to build a feed from, so the public feed is shown instead
+    const [showingPublicFeed, setShowingPublicFeed] = useState(false);
     const [connections, setConnections] = useState<Map<string, string>>(new Map());
     // What the feed on screen was built from, so Load More continues the same feed
     const feedRef = useRef<FeedSource & { algorithm: AlgorithmSettings | null }>();
@@ -106,15 +109,25 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
       try {
         let activeAlgorithm = algorithm === undefined ? feedRef.current?.algorithm : algorithm;
         let source: FeedSource;
-        if (isLoggedIn) {
-          const pk = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
+        const pk = isLoggedIn
+          ? await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current).catch(err => {
+              // The user can refuse to share their key with the site
+              console.warn('Could not get public key:', err);
+              return null;
+            })
+          : null;
+        let isPublicFeed = !pk;
+        if (pk) {
           const algorithms = getAlgorithms(pk);
           if (activeAlgorithm === undefined) activeAlgorithm = algorithms[0] ?? null;
           if (!isCurrent()) return;
           setByoAlgo(algorithms);
           setSelectedAlgorithm(activeAlgorithm);
           const following = await getFollowing(props.pool, true, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
-          source = await getFeedSource(props.pool, activeAlgorithm, pk, following);
+          isPublicFeed = !following.some(followed => followed !== pk);
+          source = isPublicFeed
+            ? { authors: [...new Set([...following, ...await getPublicFeedAuthors(props.pool)])], connections: [] }
+            : await getFeedSource(props.pool, activeAlgorithm, pk, following);
           if (!isCurrent()) return;
           setFollowers(following);
         } else {
@@ -122,6 +135,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           source = { authors: await getPublicFeedAuthors(props.pool), connections: [] };
           if (!isCurrent()) return;
         }
+        setShowingPublicFeed(!!pk && isPublicFeed);
         feedRef.current = { ...source, algorithm: activeAlgorithm };
         const via = new Map(source.connections.map(c => [c.pubkey, c.via]));
         setConnections(via);
@@ -412,6 +426,13 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
               </button>
             ))}
           </div>
+        )}
+
+        {showingPublicFeed && (
+          <p className="text-sm text-gray-400 text-center mb-4">
+            You're not following anyone yet, so here are some popular notes.{' '}
+            <Link to="/people-to-follow" className="text-violet-400 hover:text-violet-300">Find people to follow</Link>
+          </p>
         )}
 
         {/* Feed */}
