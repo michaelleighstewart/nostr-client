@@ -16,6 +16,7 @@ import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
 import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache } from '../utils/cachingUtils';
 import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
+import { pullAlgorithms } from '../utils/algoSync';
 import { FeedSource, buildFeedFilter, getFeedSource } from '../utils/algoUtils';
 import { fetchWindow, rankWindow, takeNotes } from '../utils/rankedFeed';
 import { RankedNote, isRanked } from '../utils/ranking';
@@ -205,6 +206,15 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
         }
       }
     }, [props.pool, isPoolReady, isLoggedIn, props.nostrExists, loadFeedMetadata, showNextRanked]);
+
+    // Algorithms made on other devices join the list when they arrive. The feed on screen stays as it is.
+    useEffect(() => {
+      if (!props.pool || !isPoolReady || !userPublicKey || !isLoggedIn) return;
+      let cancelled = false;
+      pullAlgorithms({ pool: props.pool, pubkey: userPublicKey, nostrExists: props.nostrExists, keyValue: props.keyValue })
+        .then(() => { if (!cancelled) setByoAlgo(getAlgorithms(userPublicKey)); });
+      return () => { cancelled = true; };
+    }, [props.pool, isPoolReady, userPublicKey, isLoggedIn, props.nostrExists]);
 
     const selectFeed = (algorithm: AlgorithmSettings | null) => {
       setSelectedAlgorithm(algorithm);
