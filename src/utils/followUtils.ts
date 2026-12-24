@@ -31,7 +31,16 @@ async function loadContactList(pool: SimplePool, pubkey: string, knownFollows: s
   return { created_at: 0, tags: [], content: '' };
 }
 
-export const handleFollowUnfollow = async (
+// One at a time: two changes made at once would both start from the same list, and one would be lost
+let lastChange: Promise<unknown> = Promise.resolve();
+
+export const handleFollowUnfollow = (...args: Parameters<typeof changeFollow>): Promise<boolean> => {
+  const change = lastChange.then(() => changeFollow(...args));
+  lastChange = change;
+  return change;
+};
+
+const changeFollow = async (
     pool: SimplePool | null,
     nostrExists: boolean,
     keyValue: string,
@@ -62,11 +71,11 @@ export const handleFollowUnfollow = async (
         created_at: signedEvent.created_at, tags: signedEvent.tags, content: signedEvent.content
       }));
 
-      showCustomToast(`Successfully ${isFollowing ? 'unfollowed' : 'followed'} user!`);
+      showCustomToast(isFollowing ? 'Unfollowed' : 'Followed');
       return true;
     } catch (error) {
       console.error(`Error ${isFollowing ? 'unfollowing' : 'following'} user:`, error);
-      showCustomToast(`Failed to ${isFollowing ? 'unfollow' : 'follow'} user. Please try again.`, "error");
+      showCustomToast(`Couldn't ${isFollowing ? 'unfollow' : 'follow'} them. Please try again.`, "error");
       return false;
     }
   };

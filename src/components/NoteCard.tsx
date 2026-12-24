@@ -11,6 +11,7 @@ import { QuestionMarkCircleIcon } from '@heroicons/react/24/solid';
 import { ArrowPathRoundedSquareIcon } from '@heroicons/react/24/outline';
 import NoteActions, { RepostMenu } from './NoteActions';
 import { loadMetadata } from '../utils/metadataLoader';
+import { timeAgo } from '../utils/format';
 import NoteImages from './NoteImages';
 import ParentPreview from './ParentPreview';
 import AudioEmbed from "./AudioEmbed";
@@ -290,16 +291,6 @@ interface Props {
       }
     }, [user.pubkey]);
   
-    const formatTime = (timestamp: number) => {
-      const now = Date.now() / 1000;
-      const diff = now - timestamp;
-      if (diff < 60) return 'just now';
-      if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-      if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-      if (diff < 604800) return `${Math.floor(diff / 86400)}d`;
-      return new Date(timestamp * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    };
-
     if (localDeleted) {
       return (
         <div className="card p-4 opacity-60">
@@ -390,7 +381,7 @@ interface Props {
                 )}
               </div>
               <Link to={`/note/${id}`} className="text-xs text-gray-500 hover:text-gray-400 transition-colors">
-                {formatTime(created_at)}
+                {timeAgo(created_at)}
               </Link>
             </div>
           </div>

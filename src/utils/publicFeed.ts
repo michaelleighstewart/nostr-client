@@ -2,6 +2,7 @@ import { Event, SimplePool } from 'nostr-tools';
 import { readJson, safeSetItem } from './cachingUtils';
 import { getFollowedPubkeys } from './profileUtils';
 import { queryFast } from './relayPool';
+import { STARTER_AUTHORS, STARTER_CURATORS } from './starterAuthors';
 
 /**
  * Signed-out visitors see posts from accounts these people follow, because the
@@ -38,7 +39,16 @@ export async function getPublicFeedAuthors(pool: SimplePool): Promise<string[]> 
   if (cached?.curators === curators && Date.now() - cached.timestamp < CACHE_EXPIRY) {
     return cached.authors;
   }
+  const loading = refreshing ??= loadAuthors(pool, curators).finally(() => { refreshing = null; });
+  if (curators !== STARTER_CURATORS) return loading;
+  loading.catch(error => console.warn('Could not update the public feed:', error));
+  // An old list is still better than the starter one, and the new one is ready for next time
+  return cached?.curators === curators ? cached.authors : STARTER_AUTHORS;
+}
 
+let refreshing: Promise<string[]> | null = null;
+
+async function loadAuthors(pool: SimplePool, curators: string): Promise<string[]> {
   const newest = new Map<string, Event>();
   for (const event of await queryFast(pool, { kinds: [3], authors: FEED_CURATORS })) {
     const existing = newest.get(event.pubkey);

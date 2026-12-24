@@ -1,20 +1,12 @@
-import { nip19 } from 'nostr-tools';
 import { Link } from 'react-router-dom';
+import { shortNpub, toPlainText } from '../utils/format';
 import { ExtendedEvent, Metadata } from '../utils/interfaces';
 
 const IMAGE = /https?:\/\/[^\s]+\.(?:png|jpe?g|gif|webp)(?:[?#][^\s]*)?/i;
 
-/** Links and mentions are long and unreadable, so a short preview does without them. */
-const toPlainText = (content: string) => content
-  .replace(/https?:\/\/[^\s]+/g, '')
-  .replace(/nostr:(?:npub|nprofile)1\w+/g, '@…')
-  .replace(/nostr:\w+/g, '')
-  .replace(/\s+/g, ' ')
-  .trim();
-
 /** What a note replies to, in brief, so conversations read from the top down. */
 export default function ParentPreview({ note, author }: { note: ExtendedEvent; author: Metadata | undefined }) {
-  const name = author?.name || `${nip19.npubEncode(note.pubkey).slice(0, 12)}...`;
+  const name = author?.name || shortNpub(note.pubkey);
   const image = note.content.match(IMAGE)?.[0];
   return (
     <Link

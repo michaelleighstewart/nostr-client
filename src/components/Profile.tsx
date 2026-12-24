@@ -1,3 +1,4 @@
+import { Avatar } from './ui';
 import { fetchLatest, toPubkey, useRelaysReady } from '../utils/relayPool';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { SimplePool } from "nostr-tools";
@@ -55,7 +56,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     const [isMessageDialogOpen, setIsMessageDialogOpen] = useState(false);
     const [selectedImage, setSelectedImage] = useState<string | null>(null);
     const [npubFromUrl, setNpubFromUrl] = useState<string | undefined>(undefined);
-    const [followingCount, setFollowingCount] = useState<number>(0);
+    const [followingCount, setFollowingCount] = useState<number | string>('…');
     const [followersCount, setFollowersCount] = useState<string>('…');
     const poolRef = useRef(pool);
     const keyValueRef = useRef(keyValue);
@@ -118,7 +119,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         
             setNpubFromUrl(npub);
             setIsFollowing(false);
-            setFollowingCount(0);
+            setFollowingCount('…');
             setFollowersCount('…');
 
             // Signed-out visitors can still view a profile from its link
@@ -245,7 +246,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
 
     if (!isPoolReady && connectingSlowly) {
         return (
-            <div className="pt-4 pb-20 md:pb-8">
+            <div className="page">
                 <div className="card p-8 text-center" role="alert">
                     <p className="text-sm text-gray-400">Couldn't reach any relays. Still trying...</p>
                 </div>
@@ -255,7 +256,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
 
     if (loadingProfile) {
         return (
-            <div className="pt-4 pb-20 md:pb-8">
+            <div className="page">
                 <div className="card p-8 animate-pulse">
                     <div className="flex flex-col items-center gap-4">
                         <div className="w-24 h-24 rounded-full bg-gray-700" />
@@ -357,7 +358,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     };
 
     return (
-        <div className="pt-4 pb-20 md:pb-8">
+        <div className="page">
             <Helmet>
                 <title>{title}</title>
                 <meta property="og:title" content={title} />
@@ -373,14 +374,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             ) : profileData ? (
                 <div className="card p-6 mb-6">
                     <div className="flex flex-col items-center text-center">
-                        {profileData?.picture && (
-                            <img 
-                                src={profileData.picture} 
-                                alt="Profile" 
-                                className="w-24 h-24 rounded-full object-cover ring-2 ring-violet-500/30 mb-4 cursor-pointer hover:ring-violet-500 transition-all" 
-                                onClick={() => setSelectedImage(profileData.picture ?? null)}
-                            />
-                        )}
+                        <button type="button" className="p-0 mb-4 bg-transparent rounded-full" disabled={!profileData.picture}
+                            aria-label="View picture" onClick={() => setSelectedImage(profileData.picture ?? null)}>
+                            <Avatar src={profileData.picture} name={profileData.name} size="xl" />
+                        </button>
                         <h1 className="text-2xl font-bold text-white mb-1">{profileData.name || `${profileNpub.slice(0, 12)}...`}</h1>
                         {profileData?.about && (
                             <p className="text-sm text-gray-400 mb-4 max-w-md leading-relaxed whitespace-pre-line break-words">{profileData.about}</p>
@@ -494,7 +491,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                             {!loadingMore && (
                                 <div className="mt-6 text-center">
                                     <button onClick={handleLoadMore} className="btn-secondary">
-                                        Load More
+                                        Load more
                                     </button>
                                 </div>
                             )}

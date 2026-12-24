@@ -461,7 +461,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
   };
 
   return (
-    <div className="pt-4 pb-20 md:pb-8">
+    <div className="page">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <nav aria-label="People you came through" className="flex flex-wrap items-center gap-1 text-sm">
           {trail.map((pubkey, i) => (

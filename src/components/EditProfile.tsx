@@ -12,7 +12,7 @@ const EditProfile: React.FC<EditProfileProps> = (props) => {
     const navigate = useNavigate();
     const showProfile = () => navigate('/profile');
     return (
-        <div className="pt-4 pb-20 md:pb-8">
+        <div className="page">
             <ProfileEditor {...props} onSaved={showProfile} onCancel={showProfile} />
         </div>
     );

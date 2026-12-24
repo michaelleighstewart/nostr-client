@@ -7,6 +7,7 @@ import { User } from '../utils/interfaces';
 import { fetchUserMetadata } from '../utils/profileUtils';
 import { useFeed } from '../utils/useFeed';
 import Composer from './Composer';
+import FeedPlaceholders from './FeedPlaceholders';
 import Loading from './Loading';
 import NotesList from './NotesList';
 
@@ -56,7 +57,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
   const user: User = { name: profile?.name || '', image: profile?.picture, pubkey: pubkey || '', nip05: profile?.nip05 };
 
   return (
-    <div className="pt-4 pb-20 md:pb-8">
+    <div className="page">
       <Helmet>
         <title>Ghostcopywrite | Nostr Client</title>
         <meta property="og:title" content="Ghostcopywrite | Nostr Client" />
@@ -83,7 +84,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
       ) : (
         <Welcome>
           Nostr is the future of communication on the internet! Have a look around, then{' '}
-          <Link to="/generate-key" className="text-violet-400 hover:text-violet-300">sign up or sign in</Link> to join the conversation.
+          <Link to="/generate-key" className="text-violet-400 hover:text-violet-300">create an account or sign in</Link> to join the conversation.
         </Welcome>
       )}
 
@@ -93,11 +94,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
             <button
               key={algo?.algoId ?? 'following'}
               onClick={() => feed.select(algo)}
-              className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                algorithm?.algoId === algo?.algoId
-                  ? 'bg-violet-600 text-white'
-                  : 'bg-[var(--color-bg-card)] text-gray-400 hover:text-white border border-[var(--color-border)]'
-              }`}
+              className={`tab ${algorithm?.algoId === algo?.algoId ? 'tab-active' : ''}`}
             >
               {algo ? algo.name || 'Algorithm' : 'Following'}
             </button>
@@ -113,10 +110,12 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
       )}
 
       {pending.length > 0 && (
+        // Takes up no room, so nothing moves when it appears
+        <div className="sticky top-4 z-30 h-0 flex justify-center">
         <button
           type="button"
           onClick={showPending}
-          className="fixed top-4 md:top-[4.5rem] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium rounded-lg pl-3 pr-4 py-2 shadow-lg shadow-black/40 transition-colors"
+          className="h-9 flex items-center gap-2 bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium rounded-lg pl-3 pr-4 py-2 shadow-lg shadow-black/40 transition-colors"
         >
           <ArrowUpIcon className="h-4 w-4" />
           {pendingPictures.length > 0 && (
@@ -128,6 +127,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
           )}
           {pending.length} new {pending.length === 1 ? 'post' : 'posts'}
         </button>
+        </div>
       )}
 
       <div ref={listRef}>
@@ -143,7 +143,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
         />
       </div>
 
-      {notes.length === 0 && status === 'loading' && <Placeholders />}
+      {notes.length === 0 && status === 'loading' && <FeedPlaceholders />}
 
       {status === 'failed' && (
         <div className="card p-6 mt-3 text-center">
@@ -177,28 +177,6 @@ function Welcome({ children, onClose }: { children: ReactNode; onClose?: () => v
           <XMarkIcon className="h-4 w-4" />
         </button>
       )}
-    </div>
-  );
-}
-
-function Placeholders() {
-  return (
-    <div className="space-y-3" role="status" aria-label="Loading">
-      {[1, 2, 3, 4].map(i => (
-        <div key={i} className="card p-4 animate-pulse">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="w-10 h-10 rounded-full bg-gray-700" />
-            <div className="space-y-2 flex-1">
-              <div className="h-3 bg-gray-700 rounded w-24" />
-              <div className="h-2 bg-gray-700 rounded w-16" />
-            </div>
-          </div>
-          <div className="space-y-2">
-            <div className="h-3 bg-gray-700 rounded w-full" />
-            <div className="h-3 bg-gray-700 rounded w-3/4" />
-          </div>
-        </div>
-      ))}
     </div>
   );
 }

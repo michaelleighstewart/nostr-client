@@ -1,318 +1,194 @@
-import { useState, useEffect, useRef, useCallback } from "react";
-import { getPublicKey, generateSecretKey, finalizeEvent, SimplePool } from 'nostr-tools';
-import { bech32 } from 'bech32';
-import Loading from './Loading';
-import { ClipboardDocumentIcon } from '@heroicons/react/24/outline';
+import { ClipboardDocumentIcon, EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline';
+import { SimplePool, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { FormEvent, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { UploadError, uploadFile, validatePrivateKey } from '../utils/helperFunctions';
+import { useViewer } from '../utils/noteStats';
+import { publishEvent, signEvent } from '../utils/relayPool';
 import { showCustomToast } from './CustomToast';
-import Ostrich from './Ostrich';
-import { RELAYS } from "../utils/constants";
-import { bech32Decoder, UploadError, uploadFile } from "../utils/helperFunctions";
-import { publishEvent } from '../utils/relayPool';
-import { safeSetItem } from '../utils/cachingUtils';
-import { Helmet } from 'react-helmet-async';
+import { Avatar, PageHeader } from './ui';
 
 interface GenerateKeyProps {
-    setKeyValue: (value: string) => void;
-    keyValue: string;
-    pool: SimplePool | null;
-    nostrExists: boolean | null;
-    isLoggedIn: boolean;
+  setKeyValue: (value: string) => void;
+  keyValue: string;
+  pool: SimplePool | null;
+  nostrExists: boolean | null;
+  isLoggedIn: boolean;
 }
 
-const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExists, keyValue, isLoggedIn }) => {
-    const [nsec, setNsec] = useState<string>('');
-    const [npub, setNpub] = useState<string>('');
-    const [localIsLoggedIn, setLocalIsLoggedIn] = useState<boolean>(isLoggedIn);
-    const [showOstrich, setShowOstrich] = useState<boolean>(false);
-    const [profileName, setProfileName] = useState<string>("Gnostrich");
-    const [profilePicture, setProfilePicture] = useState<string>("https://ghostcopywrite-uploads.s3.us-west-2.amazonaws.com/ostrich.png");
-    const fileInputRef = useRef<HTMLInputElement>(null);
-    const profileSubRef = useRef<ReturnType<SimplePool['subscribeMany']> | null>(null);
-    const [isLoading, setIsLoading] = useState<boolean>(true);
-    const [isSigningUp, setIsSigningUp] = useState<boolean>(false);
-    const [showNpubDialog, setShowNpubDialog] = useState<boolean>(false);
-    const [showNsecDialog, setShowNsecDialog] = useState<boolean>(false);
+const DEFAULT_PICTURE = 'https://ghostcopywrite-uploads.s3.us-west-2.amazonaws.com/ostrich.png';
 
-    const generateKeys = useCallback(async (pool: SimplePool | null) => {
-        if (localIsLoggedIn) {
-            let pk = '';
-            if (nostrExists) {
-                try {
-                    pk = await (window as any).nostr.getPublicKey();
-                } catch (error) {
-                    console.warn("Nostr extension error:", (error as Error).message);
-                    if (keyValue) {
-                        const skDecoded = bech32Decoder('nsec', keyValue);
-                        pk = getPublicKey(skDecoded);
-                    }
-                }
-            }
-            if (!pk && keyValue) {
-                const skDecoded = bech32Decoder('nsec', keyValue);
-                pk = getPublicKey(skDecoded);
-            }
-            if (pk) {
-                const npubWords = bech32.toWords(new Uint8Array(pk.match(/.{1,2}/g)!.map(byte => parseInt(byte, 16))));
-                const npubEncoded = bech32.encode('npub', npubWords);
-                setNpub(npubEncoded);
-                setNsec(keyValue);
-                setIsLoading(false);
-                return;
-            }
-        }
+/** Joining or signing in, and then the user's keys. */
+export default function GenerateKey({ isLoggedIn, ...props }: GenerateKeyProps) {
+  return <div className="page">{isLoggedIn ? <Keys keyValue={props.keyValue} /> : <Join {...props} />}</div>;
+}
 
-        const storedPrivateKey = localStorage.getItem('privateKey');
-        let privateKey: Uint8Array;
-        
-        if (storedPrivateKey) {
-            const { words } = bech32.decode(storedPrivateKey);
-            privateKey = new Uint8Array(bech32.fromWords(words));
-        } else {
-            privateKey = generateSecretKey();
-        }
-
-        const publicKey = getPublicKey(privateKey);
-
-        const nsecWords = bech32.toWords(privateKey);
-        const nsecEncoded = bech32.encode('nsec', nsecWords);
-
-        const npubWords = bech32.toWords(new Uint8Array(publicKey.match(/.{1,2}/g)!.map(byte => parseInt(byte, 16))));
-        const npubEncoded = bech32.encode('npub', npubWords);
-
-        setNsec(nsecEncoded);
-        setNpub(npubEncoded);
-
-        if (storedPrivateKey) {
-            setKeyValue(storedPrivateKey);
-            setLocalIsLoggedIn(true);
-        }
-        profileSubRef.current = pool?.subscribeMany(RELAYS, [
-            {
-            kinds: [0],
-            authors: [publicKey],
-            },
-        ],
-        {
-            onevent(event) {
-                if (event.kind === 0) {
-                    setLocalIsLoggedIn(true);
-                    setShowOstrich(true);
-                }
-            }
-        }) ?? null;
-
-        setIsLoading(false);
-    }, [keyValue, setKeyValue, localIsLoggedIn, nostrExists]);
-
-    useEffect(() => {
-        generateKeys(pool);
-        return () => {
-            profileSubRef.current?.close();
-        };
-    }, [generateKeys, pool]);
-
-    useEffect(() => {
-        if (!isLoading && !localIsLoggedIn) {
-            const timers = [
-                setTimeout(() => setShowNpubDialog(true), 1000),
-                setTimeout(() => {
-                    setShowNpubDialog(false);
-                    setShowNsecDialog(true);
-                }, 6000),
-                setTimeout(() => setShowNsecDialog(false), 11000)
-            ];
-            return () => timers.forEach(clearTimeout);
-        }
-    }, [isLoading, localIsLoggedIn]);
-
-    const handleSignUp = async () => {
-
-        setIsSigningUp(true);
-        let skDecoded = bech32Decoder('nsec', nsec);
-        let pk = getPublicKey(skDecoded);
-
-        const profile = {
-            name: profileName,
-            picture: profilePicture,
-            nip05: "",
-            website: ""
-        }
-        let event = {
-            kind: 0,
-            pubkey: pk,
-            created_at: Math.floor(Date.now() / 1000),
-            tags: [],
-            content: JSON.stringify(profile),
-        }
-
-        const privateKeyBytes = new Uint8Array(bech32.fromWords(bech32.decode(nsec).words));
-        const _signedEvent = finalizeEvent(event, privateKeyBytes);
-        
-        try {
-            await publishEvent(pool, _signedEvent);
-            safeSetItem('privateKey', nsec);
-            setKeyValue(nsec);
-        } catch (error) {
-            console.error("Error publishing event:", error);
-            showCustomToast("Failed to save profile. Please try again.", "error");
-        } finally {
-            setIsSigningUp(false);
-        }
-    };
-
-    useEffect(() => {
-        setShowOstrich(localIsLoggedIn);
-    }, [localIsLoggedIn]);
-
-    const copyToClipboard = (text: string, keyType: string) => {
-        navigator.clipboard.writeText(text);
-        showCustomToast(`${keyType} key copied to clipboard!`, 'success');
-    };
-
-    const handleScreenClick = () => {
-        if (showOstrich) {
-            setShowOstrich(false);
-        }
-    };
-
-    const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-        const file = event.target.files?.[0];
-        if (!file) return;
-        try {
-            setProfilePicture(await uploadFile(file, false, nsec));
-        } catch (error) {
-            console.error('Error uploading picture:', error);
-            showCustomToast(error instanceof UploadError ? error.message : "Failed to upload picture. Please try again.", "error");
-        }
-    };
-
-    if (isLoading) {
-        return <div className="h-screen"><Loading vCentered={true} /></div>;
-    }
-
-    return (
-        <div className="pt-4 pb-20 md:pb-8 relative" style={{ pointerEvents: 'auto' }} onClick={handleScreenClick}>
-            <Helmet>
-                <title>Ghostcopywrite | Sign Up Or Sign In</title>
-                <meta property="og:title" content="Ghostcopywrite | Sign Up Or Sign In" />
-                <meta property="og:description" content="Let Freedom Ring" />
-                <meta property="og:image" content="https://ghostcopywrite.com/ostrich.png" />
-                <meta property="og:url" content="https://ghostcopywrite.com/generate-key" />
-                <meta property="og:type" content="website" />
-                <meta name="twitter:card" content="summary_large_image" />
-            </Helmet>
-            <div>
-                <div className="pb-[24px] relative">
-                    <label htmlFor="npub" className="block mb-2 text-sm font-medium text-white">Public Key (npub): </label>
-                    <div className="flex">
-                        <input type="text" id="npub" 
-                            className="input-field rounded-r-none" 
-                            value={npub}
-                            readOnly
-                            disabled={!!npub}
-                        />
-                        <button 
-                            onClick={() => copyToClipboard(npub, 'Public')}
-                            className="btn-ghost rounded-l-none border-l border-[var(--color-border)]"
-                        >
-                            <ClipboardDocumentIcon className="h-5 w-5" />
-                        </button>
-                    </div>
-                    {showNpubDialog && (
-                        <Ostrich
-                            show={true}
-                            onClose={() => {}}
-                            text="Your public key (npub) is your username that other users on Nostr can identify you with"
-                        />
-                    )}
-                </div>
-                <div className="pb-[24px] relative">
-                    <label htmlFor="nsec" className="block mb-2 text-sm font-medium text-white">Private Key (nsec): </label>
-                    <div className="flex">
-                        <input type={nostrExists && keyValue ? "password" : "text"} id="nsec" 
-                            className="input-field rounded-r-none" 
-                            value={nsec}
-                            readOnly
-                            disabled={!!nsec}
-                        />
-                        <button 
-                            disabled={!!(nostrExists && keyValue)}
-                            onClick={() => copyToClipboard(nsec, 'Private')}
-                            className={`btn-ghost rounded-l-none border-l border-[var(--color-border)] ${
-                                !!(nostrExists && keyValue) ? 'opacity-50 cursor-not-allowed' : ''
-                            }`}
-                        >
-                            <ClipboardDocumentIcon className={`h-5 w-5 ${
-                                !!(nostrExists && keyValue) ? 'text-gray-400' : ''
-                            }`} />
-                        </button>
-                    </div>
-                    {showNsecDialog && (
-                        <Ostrich
-                            show={true}
-                            onClose={() => {}}
-                            text="Your private key (nsec) is like your password, it is your self-sovereign identity on the Nostr network. Make sure to keep it safe"
-                        />
-                    )}
-                </div>
-                {!localIsLoggedIn && keyValue === "" && (
-                    <>
-                        <div className="pb-[24px] card p-8">
-                            <h3 className="text-lg font-medium text-white mb-[32px]">Extra Information:</h3>
-                            <div className="mb-8">
-                                <label htmlFor="profileName" className="block mb-2 text-sm font-medium text-white">Name: </label>
-                                <input
-                                    type="text"
-                                    id="profileName"
-                                    className="input-field"
-                                    value={profileName}
-                                    onChange={(e) => setProfileName(e.target.value)}
-                                />
-                            </div>
-                            <div className="mt-[32px]">
-                                <label htmlFor="profilePicture" className="block mb-2 text-sm font-medium text-white">Picture: </label>
-                                <div className="flex items-center">
-                                    <input
-                                        type="file"
-                                        id="profilePicture"
-                                        accept="image/*"
-                                        onChange={handleFileUpload}
-                                        className="hidden"
-                                        ref={fileInputRef}
-                                    />
-                                    <button
-                                        onClick={() => fileInputRef.current?.click()}
-                                        className="btn-secondary"
-                                    >
-                                        Choose File
-                                    </button>
-                                    <span className="ml-3 text-sm text-white">
-                                        {profilePicture === "https://ghostcopywrite-uploads.s3.us-west-2.amazonaws.com/ostrich.png" ? "Ostrich (Default)" : "Custom Image"}
-                                    </span>
-                                </div>
-                                {profilePicture && (
-                                    <img src={profilePicture} alt="Profile" className="mt-2 w-[80px] h-[80px] object-cover rounded-full" />
-                                )}
-                            </div>
-                        </div>
-                        <div className="pb-[24px] pt-[16px]">
-                            <button
-                                onClick={handleSignUp}
-                                className="btn-primary"
-                                disabled={isSigningUp}
-                            >
-                                {isSigningUp ? 'Signing Up...' : 'Sign Up'}
-                            </button>
-                        </div>
-                    </>
-                )}
-            </div>
-            <Ostrich show={showOstrich} onClose={() => setShowOstrich(false)} 
-            text="You are now on the Nostr network! Now, go " 
-            linkText="find some people to follow!" 
-            linkUrl="/people-to-follow" />
+function Join({ setKeyValue, pool }: Omit<GenerateKeyProps, 'isLoggedIn'>) {
+  const [tab, setTab] = useState<'create' | 'sign-in'>('create');
+  return (
+    <div className="max-w-md mx-auto">
+      <PageHeader title="Join the conversation" />
+      <div className="card p-6">
+        <div className="flex gap-2 mb-6">
+          <button type="button" aria-pressed={tab === 'create'} onClick={() => setTab('create')} className={`tab flex-1 ${tab === 'create' ? 'tab-active' : ''}`}>Create account</button>
+          <button type="button" aria-pressed={tab === 'sign-in'} onClick={() => setTab('sign-in')} className={`tab flex-1 ${tab === 'sign-in' ? 'tab-active' : ''}`}>Sign in</button>
         </div>
-    );
+        {tab === 'create' ? <Create setKeyValue={setKeyValue} pool={pool} /> : <SignIn setKeyValue={setKeyValue} />}
+      </div>
+    </div>
+  );
 }
 
-export default GenerateKey;
+function Create({ setKeyValue, pool }: { setKeyValue: (value: string) => void; pool: SimplePool | null }) {
+  const nsec = useMemo(() => nip19.nsecEncode(generateSecretKey()), []);
+  const [name, setName] = useState('');
+  const [picture, setPicture] = useState(DEFAULT_PICTURE);
+  const [uploading, setUploading] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
+
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    try {
+      setPicture(await uploadFile(file, false, nsec));
+    } catch (error) {
+      console.error('Error uploading picture:', error);
+      showCustomToast(error instanceof UploadError ? error.message : 'Failed to upload picture. Please try again.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    setCreating(true);
+    try {
+      await publishEvent(pool, await signEvent({
+        kind: 0,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [],
+        content: JSON.stringify({ name: name.trim(), picture })
+      }, false, nsec));
+      // First, because signing in starts the page afresh
+      navigate('/generate-key?welcome=1', { replace: true });
+      setKeyValue(nsec);
+    } catch (error) {
+      console.error('Error creating account:', error);
+      showCustomToast("Couldn't create your account. Please try again.", 'error');
+      setCreating(false);
+    }
+  };
+
+  return (
+    <form onSubmit={create}>
+      <div className="flex items-center gap-4 mb-5">
+        <Avatar src={picture} name={name} size="xl" />
+        <input type="file" accept="image/*" className="hidden" ref={fileRef} onChange={event => upload(event.target.files?.[0])} />
+        <button type="button" className="btn-secondary text-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+          {uploading ? 'Uploading...' : 'Choose picture'}
+        </button>
+      </div>
+      <label htmlFor="name" className="block mb-2 text-sm font-medium text-white">Name</label>
+      <input id="name" className="input-field mb-5" value={name} onChange={event => setName(event.target.value)} placeholder="What should people call you?" autoComplete="nickname" maxLength={60} required />
+      <button type="submit" className="btn-primary w-full disabled:opacity-50" disabled={creating || uploading || !name.trim()}>
+        {creating ? 'Creating...' : 'Create account'}
+      </button>
+      <p className="text-xs text-gray-500 mt-4 leading-relaxed">No email or phone number needed. You'll get a private key, which works in every Nostr app.</p>
+    </form>
+  );
+}
+
+function SignIn({ setKeyValue }: { setKeyValue: (value: string) => void }) {
+  const [draft, setDraft] = useState('');
+  const navigate = useNavigate();
+  const trimmed = draft.trim();
+  const problem = !trimmed || validatePrivateKey(trimmed) ? ''
+    : trimmed.startsWith('npub') ? "That's your public key. Signing in needs the private one, which starts with nsec."
+      : trimmed.length >= 63 || !'nsec1'.startsWith(trimmed.slice(0, 5)) ? "That isn't a valid private key. It should start with nsec." : '';
+
+  const signIn = (event: FormEvent) => {
+    event.preventDefault();
+    if (!validatePrivateKey(trimmed)) return;
+    navigate('/', { replace: true });
+    setKeyValue(trimmed);
+  };
+
+  return (
+    <form onSubmit={signIn}>
+      <label htmlFor="nsec" className="block mb-2 text-sm font-medium text-white">Private key</label>
+      <input id="nsec" type="password" className="input-field mb-2" value={draft} onChange={event => setDraft(event.target.value)} placeholder="nsec1..." autoComplete="current-password" aria-describedby="nsec-help" autoFocus />
+      {problem && <p className="text-sm text-red-400 mb-2">{problem}</p>}
+      <button type="submit" className="btn-primary w-full mt-3 disabled:opacity-50" disabled={!validatePrivateKey(trimmed)}>Sign in</button>
+      <p id="nsec-help" className="text-xs text-gray-500 mt-4 leading-relaxed">
+        Your key stays in this browser and is never sent anywhere. Safer still, a browser extension such as Alby or nos2x can hold it for you, and you'll be signed in automatically.
+      </p>
+    </form>
+  );
+}
+
+function Keys({ keyValue }: { keyValue: string }) {
+  const [params] = useSearchParams();
+  const isNew = params.has('welcome');
+  const viewer = useViewer();
+  const hasPrivateKey = validatePrivateKey(keyValue);
+  const pubkey = hasPrivateKey ? getPublicKey(nip19.decode(keyValue).data as Uint8Array) : viewer;
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <>
+      <PageHeader title={isNew ? 'Welcome to Nostr!' : 'Your keys'} />
+      {isNew && (
+        <div className="card flex items-center gap-4 p-4 mb-4 !border-violet-500">
+          <img src="/ostrich.png" alt="" className="h-16 w-16 object-contain flex-shrink-0" />
+          <p className="text-sm text-gray-200 leading-relaxed">
+            Your account is ready. <strong className="text-white">Save your private key somewhere safe now</strong>, such as a password manager. It's the only way back in, and nobody can reset it.
+          </p>
+        </div>
+      )}
+      <div className="card p-6 space-y-6">
+        {hasPrivateKey ? (
+          <KeyField
+            label="Private key" value={keyValue} hidden={!visible} onToggle={() => setVisible(!visible)}
+            help="Like a password. Anyone who has it can post as you, so never share it."
+          />
+        ) : (
+          <p className="text-sm text-gray-400">Your browser extension holds your private key, so this site never sees it.</p>
+        )}
+        {pubkey && <KeyField label="Public key" value={nip19.npubEncode(pubkey)} help="Share this so people can find you." />}
+      </div>
+      {isNew && (
+        <Link to="/people-to-follow" className="btn-primary block text-center mt-4 hover:text-white">I've saved it. Find people to follow</Link>
+      )}
+    </>
+  );
+}
+
+function KeyField({ label, value, help, hidden, onToggle }: { label: string; value: string; help: string; hidden?: boolean; onToggle?: () => void }) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      showCustomToast(`${label} copied`, 'success');
+    } catch {
+      showCustomToast("Couldn't copy. Select the key and copy it yourself.", 'error');
+    }
+  };
+  return (
+    <div>
+      <label className="block mb-2 text-sm font-medium text-white" htmlFor={label}>{label}</label>
+      <div className="flex gap-1">
+        <input id={label} type={hidden ? 'password' : 'text'} className="input-field font-mono !text-xs" value={value} readOnly autoComplete="off" />
+        {onToggle && (
+          <button type="button" onClick={onToggle} className="btn-ghost p-2" aria-label={hidden ? 'Show' : 'Hide'} title={hidden ? 'Show' : 'Hide'}>
+            {hidden ? <EyeIcon className="h-5 w-5" /> : <EyeSlashIcon className="h-5 w-5" />}
+          </button>
+        )}
+        <button type="button" onClick={copy} className="btn-ghost p-2" aria-label={`Copy ${label.toLowerCase()}`} title="Copy">
+          <ClipboardDocumentIcon className="h-5 w-5" />
+        </button>
+      </div>
+      <p className="text-xs text-gray-500 mt-2">{help}</p>
+    </div>
+  );
+}

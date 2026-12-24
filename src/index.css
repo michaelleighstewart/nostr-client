@@ -57,7 +57,7 @@ body {
 
 @layer base {
   button {
-    @apply bg-transparent border-none cursor-pointer text-inherit;
+    @apply bg-transparent border-0 cursor-pointer text-inherit;
   }
 }
 
@@ -80,6 +80,19 @@ body {
 
   .card {
     @apply bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-xl;
+  }
+
+  /* The space around a page, clear of the bar at the bottom on phones */
+  .page {
+    @apply pt-4 pb-24 md:pb-8;
+  }
+
+  .tab {
+    @apply px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors bg-[var(--color-bg-card)] text-gray-400 hover:text-white border border-[var(--color-border)];
+  }
+
+  .tab-active {
+    @apply bg-violet-600 text-white border-violet-600;
   }
 
   .input-field {
