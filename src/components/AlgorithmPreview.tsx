@@ -3,10 +3,10 @@ import { Event, SimplePool, nip19 } from 'nostr-tools';
 import { Link } from 'react-router-dom';
 import { FeedSource, getFeedSource } from '../utils/algoUtils';
 import { AlgorithmSettings } from '../utils/algoStorage';
-import { ExtendedEvent, Metadata } from '../utils/interfaces';
+import { Metadata } from '../utils/interfaces';
 import { loadMetadata } from '../utils/metadataLoader';
 import { getFollowing } from '../utils/profileUtils';
-import { attachRelated, fetchWindow, rankWindow } from '../utils/rankedFeed';
+import { ShownNote, fetchWindow, rankWindow, takeNotes } from '../utils/rankedFeed';
 import { Engagement } from '../utils/ranking';
 import { useRelaysReady } from '../utils/relayPool';
 
@@ -19,11 +19,6 @@ interface Props {
   pubkey: string;
 }
 
-interface PreviewNote {
-  note: ExtendedEvent;
-  reasons: string[];
-}
-
 const age = (createdAt: number) => {
   const minutes = Math.max(0, Math.round((Date.now() / 1000 - createdAt) / 60));
   if (minutes < 60) return `${minutes}m`;
@@ -33,7 +28,7 @@ const age = (createdAt: number) => {
 /** The top of the feed an algorithm would make, updated as its settings change. */
 const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
   const isPoolReady = useRelaysReady(pool);
-  const [notes, setNotes] = useState<PreviewNote[] | null>(null);
+  const [notes, setNotes] = useState<ShownNote[] | null>(null);
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
   const [updating, setUpdating] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -45,8 +40,8 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
   const engagement = useRef(new Map<string, Engagement>());
 
   // The name doesn't affect the result
-  const { people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours } = algorithm;
-  const settings = JSON.stringify({ people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours });
+  const { people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours, boost, mute } = algorithm;
+  const settings = JSON.stringify({ people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours, boost, mute });
   const sourceKey = people?.length ? people.join() : String(byoDegrees);
 
   useEffect(() => {
@@ -66,14 +61,13 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
         const window = await windows.current.get(key)!;
         if (cancelled) return;
 
-        const ranked = (await rankWindow(pool, window, algorithm, followed, engagement.current)).slice(0, NOTES_SHOWN);
-        const attached = await attachRelated(pool, ranked.map(({ event }) => event));
+        const ranked = await rankWindow(pool, window, algorithm, followed, engagement.current);
+        const shown = await takeNotes(pool, ranked, algorithm, NOTES_SHOWN);
         if (cancelled) return;
-        const reasons = new Map(ranked.map(entry => [entry.event.id, entry.reasons]));
-        setNotes(attached.map(note => ({ note, reasons: reasons.get(note.id) ?? [] })));
+        setNotes(shown);
         setFailed(false);
         setUpdating(false);
-        const people = attached.flatMap(note => [note.pubkey, note.repostedEvent?.pubkey ?? '']);
+        const people = shown.flatMap(({ note }) => [note.pubkey, note.repostedEvent?.pubkey ?? '']);
         const loaded = await loadMetadata(pool, people);
         if (!cancelled) setMetadata(prev => ({ ...prev, ...loaded }));
       } catch (error) {
@@ -103,7 +97,7 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
       </h2>
       {failed && <p className="text-sm text-red-400">Couldn't load a preview. Change a setting to try again.</p>}
       {!failed && notes?.length === 0 && !updating && (
-        <p className="text-sm text-gray-400">Nothing matches. Try a longer time window or include more kinds of note.</p>
+        <p className="text-sm text-gray-400">Nothing matches. Try a longer time window, including more kinds of note, or muting less.</p>
       )}
       <ol className={`space-y-2 transition-opacity ${updating ? 'opacity-50' : ''}`}>
         {notes?.map(({ note, reasons }) => (

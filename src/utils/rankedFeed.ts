@@ -3,6 +3,7 @@ import { AlgorithmSettings } from './algoStorage';
 import { RELAYS } from './constants';
 import { ExtendedEvent } from './interfaces';
 import { Engagement, RankedNote, eligibleNotes, needsEngagement, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
+import { topicMatcher } from './topics';
 
 const MAX_CANDIDATES = 300;
 const IDS_PER_REQUEST = 50;
@@ -37,7 +38,7 @@ export async function rankWindow(
   pool: SimplePool, window: Event[], algorithm: AlgorithmSettings, following: string[], cache: Map<string, Engagement>
 ): Promise<RankedNote[]> {
   const eligible = eligibleNotes(window, algorithm);
-  const candidates = pickCandidates(eligible, MAX_CANDIDATES);
+  const candidates = pickCandidates(eligible, MAX_CANDIDATES, algorithm.boost);
   if (needsEngagement(algorithm)) await loadEngagement(pool, candidates, cache);
 
   const postCounts = new Map<string, number>();
@@ -86,4 +87,28 @@ export async function attachRelated(pool: SimplePool, events: Event[]): Promise<
     const repostedEvent = find(subjectId(event));
     return repostedEvent ? [toExtended(event, { content: '', repostedEvent })] : [];
   });
+}
+
+export interface ShownNote {
+  note: ExtendedEvent;
+  reasons: string[];
+}
+
+/** Takes the next notes off the front of a ranked list, ready to show. */
+export async function takeNotes(
+  pool: SimplePool, ranked: RankedNote[], algorithm: AlgorithmSettings, count: number
+): Promise<ShownNote[]> {
+  const mutedTopics = topicMatcher(algorithm.mute);
+  // The notes someone reposted or replied to are shown too, and are only known once loaded
+  const isMuted = ({ repostedEvent, repliedEvent, rootEvent }: ExtendedEvent) =>
+    [repostedEvent, repliedEvent, rootEvent].some(related =>
+      related && mutedTopics({ kind: 1, content: related.content, tags: related.tags }).length > 0);
+  const taken: ShownNote[] = [];
+  while (ranked.length > 0 && taken.length < count) {
+    const next = ranked.splice(0, count - taken.length);
+    const reasons = new Map(next.map(entry => [entry.event.id, entry.reasons]));
+    const notes = await attachRelated(pool, next.map(({ event }) => event));
+    taken.push(...notes.filter(note => !isMuted(note)).map(note => ({ note, reasons: reasons.get(note.id) ?? [] })));
+  }
+  return taken;
 }

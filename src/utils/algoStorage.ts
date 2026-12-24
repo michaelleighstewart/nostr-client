@@ -24,6 +24,10 @@ export interface AlgorithmSettings {
   maxPerPerson: number;
   /** How far back to look when ranking */
   windowHours: number;
+  /** Words, phrases or #hashtags to rank higher */
+  boost: string[];
+  /** Words, phrases or #hashtags to leave out */
+  mute: string[];
   /** Hex pubkeys picked by hand. When there are any, notes come only from them and byoDegrees is ignored. */
   people?: string[];
 }
@@ -40,6 +44,8 @@ export const DEFAULT_ALGORITHM: AlgorithmSettings = {
   weights: { recency: 1, network: 0, replies: 0, reposts: 0, likes: 0, zaps: 0, quiet: 0 },
   maxPerPerson: 0,
   windowHours: 24,
+  boost: [],
+  mute: [],
 };
 
 /** The usable pubkeys in a list, once each. One malformed entry makes relays reject the whole query. */
