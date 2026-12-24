@@ -3,41 +3,38 @@ import { readJson, safeSetItem } from './cachingUtils';
 import { RELAYS } from './constants';
 import { getFollowedPubkeys } from './profileUtils';
 
-export interface GraphNode {
-  id: string;
-  /** 0 is the root, 1 is followed by the root, 2 is anyone else */
-  degree: number;
-  /** The node this one was first reached from */
-  parent: string | null;
-}
-
 export interface GraphEdge {
   from: string;
   to: string;
+  /** Between two people around the centre, rather than from the centre itself */
+  isCross: boolean;
 }
 
 /**
- * Works out what to draw: starting from the root, each person brings in the
- * first `shown[person]` people they follow. Everyone visible is then linked
- * wherever a loaded follow list says one follows the other.
+ * Drawing every link between everyone soon buries the graph in lines, so this
+ * links the centre to each person, plus only the selected person's own links.
  */
-export function buildGraph(root: string, follows: Record<string, string[]>, shown: Record<string, number>) {
-  const direct = new Set(follows[root] ?? []);
-  const nodes = new Map<string, GraphNode>([[root, { id: root, degree: 0, parent: null }]]);
-  // A Map visits entries added while it is being looped over
-  for (const { id } of nodes.values()) {
-    for (const target of (follows[id] ?? []).slice(0, shown[id] ?? 0)) {
-      if (!nodes.has(target)) nodes.set(target, { id: target, degree: direct.has(target) ? 1 : 2, parent: id });
-    }
+export function buildFocusGraph(
+  focus: string, people: string[], selected: string | null, follows: Record<string, string[]>
+): GraphEdge[] {
+  const edges: GraphEdge[] = people.map(to => ({ from: focus, to, isCross: false }));
+  if (!selected || selected === focus || !people.includes(selected)) return edges;
+  const theirs = new Set(follows[selected] ?? []);
+  for (const other of people) {
+    if (other === selected) continue;
+    if (theirs.has(other)) edges.push({ from: selected, to: other, isCross: true });
+    else if (follows[other]?.includes(selected)) edges.push({ from: other, to: selected, isCross: true });
   }
+  return edges;
+}
 
-  const edges: GraphEdge[] = [];
-  for (const from of nodes.keys()) {
-    for (const to of follows[from] ?? []) {
-      if (to !== from && nodes.has(to)) edges.push({ from, to });
-    }
+/** How many of the given follow lists each person appears in. */
+export function countFollowers(lists: Iterable<string[]>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const list of lists) {
+    for (const pubkey of list) counts.set(pubkey, (counts.get(pubkey) ?? 0) + 1);
   }
-  return { nodes: [...nodes.values()], edges };
+  return counts;
 }
 
 const LISTS_PER_REQUEST = 50;
@@ -45,18 +42,23 @@ const LISTS_PER_REQUEST = 50;
 /**
  * Follow lists are large, so this asks one relay at a time and only for the ones
  * still missing. A list may be slightly old; use fetchLatest where that matters.
+ * With a time limit it settles for the relays it got through.
  */
-async function fetchFollowLists(pool: SimplePool, pubkeys: string[]): Promise<Map<string, string[]>> {
+export async function fetchFollowLists(
+  pool: SimplePool, pubkeys: string[], timeLimit = Infinity
+): Promise<Map<string, string[]>> {
+  const started = Date.now();
   const newest = new Map<string, Event>();
   for (const relay of RELAYS) {
+    if (Date.now() - started > timeLimit) break;
     const missing = pubkeys.filter(pubkey => !newest.has(pubkey));
-    for (let i = 0; i < missing.length; i += LISTS_PER_REQUEST) {
-      const authors = missing.slice(i, i + LISTS_PER_REQUEST);
-      const events = await pool.querySync([relay], { kinds: [3], authors }).catch(() => []);
-      for (const event of events) {
-        const existing = newest.get(event.pubkey);
-        if (!existing || event.created_at > existing.created_at) newest.set(event.pubkey, event);
-      }
+    const chunks: string[][] = [];
+    for (let i = 0; i < missing.length; i += LISTS_PER_REQUEST) chunks.push(missing.slice(i, i + LISTS_PER_REQUEST));
+    const results = await Promise.all(chunks.map(authors =>
+      pool.querySync([relay], { kinds: [3], authors }).catch(() => [])));
+    for (const event of results.flat()) {
+      const existing = newest.get(event.pubkey);
+      if (!existing || event.created_at > existing.created_at) newest.set(event.pubkey, event);
     }
   }
   return new Map([...newest].map(([pubkey, event]) => [pubkey, getFollowedPubkeys(event)]));
@@ -68,7 +70,7 @@ export interface Connection {
   via: string;
 }
 
-const MAX_SOURCES = 150;
+export const MAX_SOURCES = 150;
 const MAX_CONNECTIONS = 500;
 const CACHE_EXPIRY = 24 * 60 * 60 * 1000;
 

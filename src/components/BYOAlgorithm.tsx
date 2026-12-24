@@ -1,12 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { SimplePool } from 'nostr-tools';
-import { PlusCircleIcon } from '@heroicons/react/24/outline';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { SimplePool, nip19 } from 'nostr-tools';
+import { PlusCircleIcon, UserCircleIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import Loading from './Loading';
 import AlgorithmPreview from './AlgorithmPreview';
-import { AlgorithmSettings, DEFAULT_ALGORITHM, RankingWeights, deleteAlgorithm, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
+import { AlgorithmSettings, DEFAULT_ALGORITHM, RankingWeights, deleteAlgorithm, draftFromState, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
 import { isRanked } from '../utils/ranking';
 import { showCustomToast } from './CustomToast';
 import { getUserPublicKey } from '../utils/profileUtils';
+import { Metadata } from '../utils/interfaces';
+import { loadMetadata } from '../utils/metadataLoader';
+import { useRelaysReady } from '../utils/relayPool';
 
 interface BYOAlgorithmProps {
   keyValue: string;
@@ -58,6 +62,67 @@ const INCLUDES = [
   { key: 'byoReplies', label: 'Replies' },
 ] as const;
 
+interface PickedPeopleProps {
+  people: string[];
+  pool: SimplePool | null;
+  onChange: (people: string[]) => void;
+  onUseFollowing: () => void;
+}
+
+/** The people an algorithm was made from, when they were picked by hand. */
+const PickedPeople: React.FC<PickedPeopleProps> = ({ people, pool, onChange, onUseFollowing }) => {
+  const isPoolReady = useRelaysReady(pool);
+  const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
+  // Most recent last, so a mistaken removal can be undone
+  const [removed, setRemoved] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!pool || !isPoolReady) return;
+    loadMetadata(pool, people).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
+  }, [pool, isPoolReady, people]);
+
+  const nameOf = (pk: string) => metadata[pk]?.name || `${nip19.npubEncode(pk).slice(0, 12)}...`;
+  const undo = () => {
+    onChange([...people, removed[removed.length - 1]]);
+    setRemoved(removed.slice(0, -1));
+  };
+
+  return (
+    <div className="py-2">
+      <p className="text-sm font-medium mb-2">Show notes from {people.length} {people.length === 1 ? 'person' : 'people'} you picked</p>
+      {people.length > 0 && (
+        <ul className="card p-3 flex flex-wrap gap-2 max-h-48 overflow-y-auto">
+          {people.map(pk => (
+            <li key={pk} className="flex items-center gap-2 max-w-full bg-white/5 rounded-full p-1 pr-2">
+              {metadata[pk]?.picture
+                ? <img src={metadata[pk].picture} alt="" loading="lazy" className="w-6 h-6 shrink-0 rounded-full object-cover" />
+                : <UserCircleIcon className="w-6 h-6 shrink-0 text-gray-500" />}
+              <span className="text-sm truncate max-w-[10rem]">{nameOf(pk)}</span>
+              <button
+                onClick={() => {
+                  onChange(people.filter(p => p !== pk));
+                  setRemoved([...removed, pk]);
+                }}
+                title="Remove"
+                aria-label={`Remove ${nameOf(pk)}`}
+              >
+                <XMarkIcon className="h-4 w-4 text-gray-400 hover:text-white" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {people.length === 0 && <p className="text-red-500 text-sm">Add someone back, or switch to people you follow</p>}
+      <div className="flex gap-4 mt-2 text-sm text-violet-400">
+        {removed.length > 0 && (
+          <button onClick={undo} className="hover:text-violet-300">Add back {nameOf(removed[removed.length - 1])}</button>
+        )}
+        <button onClick={onUseFollowing} className="hover:text-violet-300">Switch to people I follow</button>
+      </div>
+    </div>
+  );
+};
+
 const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists }) => {
   const [userPublicKey, setUserPublicKey] = useState<string | null>(null);
   const [error, setError] = useState(false);
@@ -65,13 +130,26 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
   // The algorithm being edited. Nothing is stored until it is saved.
   const [draft, setDraft] = useState<AlgorithmSettings | null>(null);
   const [choosingStart, setChoosingStart] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  // The social graph can open this page with a group of people to start from
+  useEffect(() => {
+    const incoming = draftFromState(location.state);
+    if (!incoming) return;
+    setDraft(incoming);
+    setChoosingStart(false);
+    // Used up, so refreshing or going back doesn't start it again
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.state]);
 
   useEffect(() => {
     getUserPublicKey(nostrExists ?? false, keyValue)
       .then(pubkey => {
         const saved = getAlgorithms(pubkey);
         setAlgorithms(saved);
-        setDraft(saved[0] ?? null);
+        // Keep an unsaved draft, such as one just started from a group
+        setDraft(prev => (prev?.algoId === 'new' ? prev : saved[0] ?? null));
         setUserPublicKey(pubkey);
       })
       .catch(err => {
@@ -89,6 +167,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
 
   const isNew = draft?.algoId === 'new';
   const includesNothing = !!draft && !INCLUDES.some(({ key }) => draft[key]);
+  const hasNobody = draft?.people?.length === 0;
   const update = (changes: Partial<AlgorithmSettings>) => setDraft(prev => prev && { ...prev, ...changes });
 
   const handleSave = () => {
@@ -171,18 +250,28 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
             placeholder="Enter algorithm name"
           />
         </div>
-        <div className="py-2">
-          <label htmlFor="degrees" className="block text-sm font-medium mb-2">Show notes from</label>
-          <select
-            id="degrees"
-            value={draft.byoDegrees >= 2 ? 2 : 1}
-            onChange={e => update({ byoDegrees: Number(e.target.value) })}
-            className="input-field"
-          >
-            <option value={1}>People I follow</option>
-            <option value={2}>People I follow, and the people they follow most</option>
-          </select>
-        </div>
+        {draft.people ? (
+          <PickedPeople
+            key={draft.algoId}
+            people={draft.people}
+            pool={pool}
+            onChange={people => update({ people })}
+            onUseFollowing={() => update({ people: undefined, byoDegrees: 1 })}
+          />
+        ) : (
+          <div className="py-2">
+            <label htmlFor="degrees" className="block text-sm font-medium mb-2">Show notes from</label>
+            <select
+              id="degrees"
+              value={draft.byoDegrees >= 2 ? 2 : 1}
+              onChange={e => update({ byoDegrees: Number(e.target.value) })}
+              className="input-field"
+            >
+              <option value={1}>People I follow</option>
+              <option value={2}>People I follow, and the people they follow most</option>
+            </select>
+          </div>
+        )}
         <div className="card px-4 py-8 sm:p-8 relative">
           <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">Include</span>
           <div className="space-y-2">
@@ -259,7 +348,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
           <button
             onClick={handleSave}
             className="btn-primary flex-1 disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={!draft.name.trim() || includesNothing}
+            disabled={!draft.name.trim() || includesNothing || hasNobody}
           >
             {isNew ? 'Create Algorithm' : 'Update Algorithm'}
           </button>
@@ -268,7 +357,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
             : <button onClick={handleDelete} className="btn-secondary flex-1">Delete</button>}
         </div>
       </div>
-      {!includesNothing && <AlgorithmPreview algorithm={draft} pool={pool} pubkey={userPublicKey} />}
+      {!includesNothing && !hasNobody && <AlgorithmPreview algorithm={draft} pool={pool} pubkey={userPublicKey} />}
     </div>
   );
 };
