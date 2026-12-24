@@ -2,16 +2,21 @@ import { fetchLatest, toPubkey, useRelaysReady } from '../utils/relayPool';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { SimplePool } from "nostr-tools";
 import { Link, useParams, useNavigate } from "react-router-dom";
-import { ExtendedEvent } from "../utils/interfaces";
+import { ExtendedEvent, Metadata } from "../utils/interfaces";
 import { nip19 } from "nostr-tools";
 import Loading from "./Loading";
 import NoteCard from "./NoteCard";
-import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon } from '@heroicons/react/24/outline';
+import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon, PencilSquareIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline';
 import { fetchData } from "../utils/noteUtils";
 import NewMessageDialog from "./NewMessageDialog";
 import { Helmet } from 'react-helmet-async';
 import { countFollowers, getFollowedPubkeys, getUserPublicKey } from "../utils/profileUtils";
 import { loadMetadata } from "../utils/metadataLoader";
+import { lookUpProfile, parseProfile, relayNames } from "../utils/profileLoader";
+import { normalizeMetadata, setMetadataToCache } from "../utils/cachingUtils";
+import { RELAYS } from "../utils/constants";
+import ProfileEditor from "./ProfileEditor";
+import { showCustomToast } from "./CustomToast";
 import { useLayoutEffect } from "react";
 import { handleFollowUnfollow } from "../utils/followUtils";
 
@@ -21,15 +26,16 @@ interface ProfileProps {
     nostrExists: boolean | null;
 }
 
-interface ProfileData {
-    name?: string;
-    about?: string;
-    picture?: string;
-    nip05?: string;
-}
+/** How long to wait for a first relay before saying so. The page keeps retrying. */
+const CONNECT_NOTICE_DELAY = 10000;
 
 const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
-    const [profileData, setProfileData] = useState<ProfileData | null>(null);
+    const [profileData, setProfileData] = useState<Metadata | null>(null);
+    const [ownPubkey, setOwnPubkey] = useState<string | null>(null);
+    const [editing, setEditing] = useState(false);
+    const [unreachable, setUnreachable] = useState<string[]>([]);
+    const [connectingSlowly, setConnectingSlowly] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const [streamedEvents, setStreamedEvents] = useState<ExtendedEvent[]>([]);
     const [pubkey, setPubkey] = useState<string>('');
     const [isFollowing, setIsFollowing] = useState(false);
@@ -83,7 +89,14 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     useEffect(() => {
         setStreamedEvents([]);
         setLoadingPosts(true);
+        setEditing(false);
       }, [npub]);
+
+    useEffect(() => {
+        if (isPoolReady) return;
+        const timer = setTimeout(() => setConnectingSlowly(true), CONNECT_NOTICE_DELAY);
+        return () => clearTimeout(timer);
+    }, [isPoolReady]);
 
     useLayoutEffect(() => {
         window.scrollTo(0, 0);
@@ -97,7 +110,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         let cancelled = false;
         const fetchProfileData = async () => {
             setLoadingProfile(true);
+            setLoadingPosts(true);
             setProfileData(null);
+            setPubkey('');
+            setUnreachable([]);
             if (!pool) return;
         
             setNpubFromUrl(npub);
@@ -109,6 +125,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             const currentUserPubkey = await getUserPublicKey(nostrExists ?? false, keyValue).catch(() => null);
             const fetchedPubkey = npub ? toPubkey(npub) : currentUserPubkey;
             if (cancelled) return;
+            setOwnPubkey(currentUserPubkey);
             if (!fetchedPubkey) {
                 setLoadingProfile(false);
                 setLoadingPosts(false);
@@ -116,9 +133,21 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             }
             setPubkey(fetchedPubkey);
 
-            loadMetadata(pool, [fetchedPubkey]).then(loaded => {
+            loadMetadata(pool, [fetchedPubkey]).then(async loaded => {
+                let metadata: Metadata | null = loaded[fetchedPubkey] ?? null;
+                if (!metadata) {
+                    // Nothing found: is there no profile, or could the relays not tell us?
+                    const lookup = await lookUpProfile(pool, fetchedPubkey);
+                    if (cancelled) return;
+                    setUnreachable(lookup.unreachable);
+                    if (lookup.event) {
+                        metadata = normalizeMetadata(parseProfile(lookup.event));
+                        setMetadataToCache(fetchedPubkey, metadata);
+                    }
+                }
                 if (cancelled) return;
-                setProfileData(loaded[fetchedPubkey] ?? null);
+                // Never undo a save made while this was loading
+                setProfileData(current => current ?? metadata);
                 setLoadingProfile(false);
             });
             if (currentUserPubkey) {
@@ -162,7 +191,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
 
         fetchProfileData();
         return () => { cancelled = true; };
-    }, [nostrExists, npub, pool, isPoolReady]);
+    }, [nostrExists, npub, pool, isPoolReady, attempt]);
 
     const handleUnfollow = async () => {
         if (!pool) return;
@@ -210,6 +239,20 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         return dateB - dateA;
     });
 
+    const isOwnProfile = !!pubkey && pubkey === ownPubkey;
+    const profileNpub = pubkey ? nip19.npubEncode(pubkey) : '';
+    const retry = () => setAttempt(n => n + 1);
+
+    if (!isPoolReady && connectingSlowly) {
+        return (
+            <div className="pt-4 pb-20 md:pb-8">
+                <div className="card p-8 text-center" role="alert">
+                    <p className="text-sm text-gray-400">Couldn't reach any relays. Still trying...</p>
+                </div>
+            </div>
+        );
+    }
+
     if (loadingProfile) {
         return (
             <div className="pt-4 pb-20 md:pb-8">
@@ -246,6 +289,73 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         navigate(`/profile/${userNpub}`);
     };
 
+    const handleSaved = (metadata: Metadata) => {
+        setProfileData(metadata);
+        setEditing(false);
+    };
+
+    const copyNpub = async () => {
+        try {
+            await navigator.clipboard.writeText(profileNpub);
+            showCustomToast('Public key copied to clipboard!', 'success');
+        } catch {
+            showCustomToast("Couldn't copy the key. Please select and copy it instead.", 'error');
+        }
+    };
+
+    const renderMissingProfile = () => {
+        if (!pubkey) {
+            return npub ? (
+                <p className="text-sm text-gray-400">This profile link isn't valid.</p>
+            ) : (
+                <>
+                    <p className="text-sm text-gray-400 mb-4">
+                        Couldn't read your key. If you use a Nostr extension, unlock it and approve the request.
+                    </p>
+                    <button className="btn-primary text-sm" onClick={retry}>Try again</button>
+                </>
+            );
+        }
+        if (unreachable.length === RELAYS.length) {
+            return (
+                <>
+                    <p className="text-sm text-gray-400 mb-4">Couldn't reach any relays to load this profile.</p>
+                    <button className="btn-primary text-sm" onClick={retry}>Try again</button>
+                </>
+            );
+        }
+        return (
+            <>
+                <h1 className="text-lg font-semibold text-white mb-2">
+                    {isOwnProfile ? "You haven't set up a profile yet" : "This person hasn't set up a profile"}
+                </h1>
+                {isOwnProfile && (
+                    <p className="text-sm text-gray-400 mb-4">Add a name and picture so people can recognise you.</p>
+                )}
+                <div className="flex items-center justify-center gap-2 mb-4">
+                    <code className="text-xs text-gray-500 break-all">{profileNpub}</code>
+                    <button className="btn-ghost p-2" onClick={copyNpub} aria-label="Copy public key" title="Copy public key">
+                        <ClipboardDocumentIcon className="h-4 w-4" />
+                    </button>
+                </div>
+                {isOwnProfile && (
+                    <>
+                        <p className="text-xs text-gray-500 mb-4">
+                            Expected to see your profile? Check that this is the right key.
+                        </p>
+                        <button className="btn-primary text-sm" onClick={() => setEditing(true)}>Set up your profile</button>
+                    </>
+                )}
+                {unreachable.length > 0 && (
+                    <p className="text-xs text-amber-200 mt-4">
+                        We couldn't reach {relayNames(unreachable)}, so there may be a profile we can't see.{' '}
+                        <button className="underline hover:text-white" onClick={retry}>Try again</button>
+                    </p>
+                )}
+            </>
+        );
+    };
+
     return (
         <div className="pt-4 pb-20 md:pb-8">
             <Helmet>
@@ -257,7 +367,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                 <meta property="og:type" content="profile" />
                 <meta name="twitter:card" content="summary_large_image" />
             </Helmet>
-            {profileData ? (
+            {editing && isOwnProfile ? (
+                <ProfileEditor pool={pool} nostrExists={nostrExists} keyValue={keyValue}
+                    onSaved={handleSaved} onCancel={() => setEditing(false)} />
+            ) : profileData ? (
                 <div className="card p-6 mb-6">
                     <div className="flex flex-col items-center text-center">
                         {profileData?.picture && (
@@ -268,9 +381,9 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                                 onClick={() => setSelectedImage(profileData.picture ?? null)}
                             />
                         )}
-                        <h1 className="text-2xl font-bold text-white mb-1">{profileData?.name}</h1>
+                        <h1 className="text-2xl font-bold text-white mb-1">{profileData.name || `${profileNpub.slice(0, 12)}...`}</h1>
                         {profileData?.about && (
-                            <p className="text-sm text-gray-400 mb-4 max-w-md leading-relaxed">{profileData.about}</p>
+                            <p className="text-sm text-gray-400 mb-4 max-w-md leading-relaxed whitespace-pre-line break-words">{profileData.about}</p>
                         )}
 
                         <div className="flex items-center gap-6 mb-4">
@@ -285,7 +398,13 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                             </Link>
                         </div>
 
-                        {isLoggedIn && <div className="flex gap-2">
+                        {isOwnProfile && (
+                            <button onClick={() => setEditing(true)} className="btn-secondary flex items-center gap-2 text-sm">
+                                <PencilSquareIcon className="h-4 w-4" />
+                                Edit profile
+                            </button>
+                        )}
+                        {isLoggedIn && !isOwnProfile && <div className="flex gap-2">
                             {!isFollowing ? (
                                 <button onClick={handleFollow} className="btn-primary flex items-center gap-2 text-sm">
                                     <UserPlusIcon className="h-4 w-4" />
@@ -305,12 +424,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                     </div>
                 </div>
             ) : (
-                <div className="card p-8 text-center">
-                    <p className="text-sm text-gray-500">No profile data available.</p>
-                </div>
+                <div className="card p-8 mb-6 text-center">{renderMissingProfile()}</div>
             )}
 
-            {loadingPosts ? (
+            {!pubkey || unreachable.length === RELAYS.length ? null : loadingPosts ? (
                 <div className="space-y-3">
                     {[1, 2, 3].map(i => (
                         <div key={i} className="card p-4 animate-pulse">
@@ -333,7 +450,14 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                     <h2 className="text-lg font-semibold text-white mb-4">Recent Notes</h2>
                     {sortedPosts.length === 0 ? (
                         <div className="card p-8 text-center">
-                            <p className="text-sm text-gray-500">No notes found.</p>
+                            {isOwnProfile && unreachable.length === 0 ? (
+                                <>
+                                    <p className="text-sm text-gray-400 mb-4">You haven't posted any notes yet.</p>
+                                    <Link to="/" className="btn-secondary text-sm">Write your first note</Link>
+                                </>
+                            ) : (
+                                <p className="text-sm text-gray-500">No notes found.</p>
+                            )}
                         </div>
                     ) : (
                         <div className="space-y-3">

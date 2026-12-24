@@ -2,7 +2,7 @@ import { useRelaysReady } from '../utils/relayPool';
 import { Link, useLocation } from "react-router-dom";
 import { useState, useEffect } from "react";
 import * as React from 'react';
-import { HomeIcon, UserIcon, CogIcon, KeyIcon, UserGroupIcon, MagnifyingGlassIcon, ArrowRightOnRectangleIcon, 
+import { HomeIcon, UserIcon, PencilSquareIcon, KeyIcon, UserGroupIcon, MagnifyingGlassIcon, ArrowRightOnRectangleIcon, 
   WrenchIcon, BellIcon, EnvelopeIcon, ShareIcon } from '@heroicons/react/24/outline';
 import { validatePrivateKey, bech32Decoder } from '../utils/helperFunctions';
 import { getPublicKey, SimplePool } from 'nostr-tools';
@@ -130,7 +130,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
     { path: '/byo-algorithm', icon: WrenchIcon, label: 'Algorithm' },
     { path: '/social-graph', icon: ShareIcon, label: 'Graph' },
     { path: '/people-to-follow', icon: UserGroupIcon, label: 'Discover' },
-    { path: '/edit-profile', icon: CogIcon, label: 'Settings' },
+    { path: '/edit-profile', icon: PencilSquareIcon, label: 'Edit profile' },
     { path: '/generate-key', icon: KeyIcon, label: 'Keys', alwaysEnabled: true },
   ];
 
