@@ -9,8 +9,9 @@ const METADATA_CACHE_KEY = 'nostr_metadata_cache';
 const CACHE_EXPIRY_TIME = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
 
 export const NOTE_STATS_CACHE_KEY = 'note_stats_cache';
-// Replaced by the key above
+// No longer used
 localStorage.removeItem('nostr_counts_cache');
+localStorage.removeItem('cachedNotes_none');
 
 /** localStorage throws when full; caching must never break the page. */
 export function safeSetItem(key: string, value: string): boolean {
@@ -50,61 +51,36 @@ export function normalizeMetadata(raw: any): Metadata {
   };
 }
 
+type MetadataCache = Record<string, { data: Metadata; timestamp: number }>;
+let metadataCache: MetadataCache | undefined;
+let metadataTimer: ReturnType<typeof setTimeout> | undefined;
+
+// Kept in memory, because reading storage for every profile on a page is slow
+const loadMetadataCache = () => metadataCache ??= readJson<MetadataCache>(METADATA_CACHE_KEY, {});
+
 export function getMetadataFromCache(pubkey: string): Metadata | null {
-  const cachedData = localStorage.getItem(METADATA_CACHE_KEY);
-  if (cachedData) {
-    const parsedCache = JSON.parse(cachedData);
-    const cachedMetadata = parsedCache[pubkey];
-    if (cachedMetadata && Date.now() - cachedMetadata.timestamp < CACHE_EXPIRY_TIME) {
-      return normalizeMetadata(cachedMetadata.data);
-    }
-  }
-  return null;
+  const cached = loadMetadataCache()[pubkey];
+  return cached && Date.now() - cached.timestamp < CACHE_EXPIRY_TIME ? normalizeMetadata(cached.data) : null;
 }
 
 export function setMetadataToCache(pubkey: string, metadata: any): void {
-  const cachedData = localStorage.getItem(METADATA_CACHE_KEY);
-  const parsedCache = cachedData ? JSON.parse(cachedData) : {};
-  parsedCache[pubkey] = {
-    data: normalizeMetadata(metadata),
-    timestamp: Date.now()
-  };
-  safeSetItem(METADATA_CACHE_KEY, JSON.stringify(parsedCache));
+  const cache = loadMetadataCache();
+  cache[pubkey] = { data: normalizeMetadata(metadata), timestamp: Date.now() };
+  metadataTimer ??= setTimeout(() => {
+    metadataTimer = undefined;
+    const fresh = Object.entries(cache).filter(([, { timestamp }]) => Date.now() - timestamp < CACHE_EXPIRY_TIME);
+    safeSetItem(METADATA_CACHE_KEY, JSON.stringify(Object.fromEntries(fresh)));
+  }, 500);
 }
 
-function getNotesCacheKey(algoId: string | null): string {
-  return `${NOTES_CACHE_KEY_PREFIX}_${algoId || 'none'}`;
+const MAX_CACHED_NOTES = 40;
+
+/** Remembers the top of a feed, to show while it next loads. */
+export function cacheNotes(notes: ExtendedEvent[], feedKey: string): void {
+  safeSetItem(`${NOTES_CACHE_KEY_PREFIX}_${feedKey}`, JSON.stringify(notes.slice(0, MAX_CACHED_NOTES)));
 }
 
-export function cacheNotes(notes: ExtendedEvent[], algoId: string | null): void {
-  const currentTime = Date.now();
-  const notesToCache = notes.filter(note => (currentTime - note.created_at * 1000) <= ONE_DAY);
-  safeSetItem(getNotesCacheKey(algoId), JSON.stringify(notesToCache));
+export function getCachedNotes(feedKey: string): ExtendedEvent[] {
+  const oldest = (Date.now() - ONE_DAY) / 1000;
+  return readJson<ExtendedEvent[]>(`${NOTES_CACHE_KEY_PREFIX}_${feedKey}`, []).filter(note => note.created_at >= oldest);
 }
-
-export function getCachedNotes(algoId: string | null): ExtendedEvent[] {
-  const cachedNotesString = localStorage.getItem(getNotesCacheKey(algoId));
-  if (!cachedNotesString) return [];
-
-  const cachedNotes: ExtendedEvent[] = JSON.parse(cachedNotesString);
-  const currentTime = Date.now();
-  return cachedNotes.filter(note => (currentTime - note.created_at * 1000) <= ONE_DAY);
-}
-
-export function clearCachedNotes(algoId: string | null): void {
-  localStorage.removeItem(getNotesCacheKey(algoId));
-}
-
-export function clearCachedNotesOlderThanOneDay(algoId: string | null): void {
-  const cachedNotesString = localStorage.getItem(getNotesCacheKey(algoId));
-  if (!cachedNotesString) return;
-
-  const cachedNotes: ExtendedEvent[] = JSON.parse(cachedNotesString);
-  const currentTime = Date.now();
-  const updatedNotes = cachedNotes.filter(note => (currentTime - note.created_at * 1000) <= ONE_DAY);
-
-  if (updatedNotes.length < cachedNotes.length) {
-    safeSetItem(getNotesCacheKey(algoId), JSON.stringify(updatedNotes));
-  }
-}
-

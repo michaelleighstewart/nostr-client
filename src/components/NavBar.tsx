@@ -6,8 +6,8 @@ import { HomeIcon, UserIcon, PencilSquareIcon, KeyIcon, UserGroupIcon, Magnifyin
   WrenchIcon, BellIcon, EnvelopeIcon, ShareIcon } from '@heroicons/react/24/outline';
 import { validatePrivateKey, bech32Decoder } from '../utils/helperFunctions';
 import { getPublicKey, SimplePool } from 'nostr-tools';
-import Ostrich from "./Ostrich";
 import { RELAYS } from "../utils/constants";
+import { showNewest } from "../utils/feed";
 
 interface NavBarProps {
   keyValue: string;
@@ -26,7 +26,6 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
   const isPoolReady = useRelaysReady(pool);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [draftKey, setDraftKey] = useState('');
-  const [introDismissed, setIntroDismissed] = useState(false);
   const draftInvalid = draftKey.length >= 63 && !validatePrivateKey(draftKey);
 
   const handleKeyInput = (value: string) => {
@@ -109,7 +108,6 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
   };
 
   const isDisabled = !nostrExists && !keyValue;
-  const isHomePage = location.pathname === '/';
 
   const handleLogout = () => {
     localStorage.removeItem('privateKey');
@@ -140,6 +138,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
     return (
       <Link
         to={item.path}
+        onClick={item.path === '/' && location.pathname === '/' ? showNewest : undefined}
         title={item.label}
         className={`
           relative flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 whitespace-nowrap flex-shrink-0
@@ -159,7 +158,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
   return (
     <>
       {/* Desktop nav - top bar */}
-      <nav className="hidden md:block sticky top-0 z-40 backdrop-blur-md bg-[var(--color-bg-primary)]/80 border-b border-[var(--color-border)]">
+      <nav className="hidden md:block sticky top-0 z-40 backdrop-blur-md bg-[#1a1a2e]/80 border-b border-[var(--color-border)]">
         <div className="max-w-7xl mx-auto px-4">
           <div className="flex items-center justify-center h-14 gap-1">
             {navItems.map(item => (
@@ -213,7 +212,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
       </nav>
 
       {/* Mobile nav - bottom bar */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--color-bg-primary)]/95 backdrop-blur-md border-t border-[var(--color-border)] safe-area-bottom">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#1a1a2e]/95 backdrop-blur-md border-t border-[var(--color-border)] safe-area-bottom">
         <div className="flex items-center justify-around px-2 py-1">
           {navItems.map(item => {
             const active = isActive(item.path);
@@ -222,6 +221,7 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
               <Link
                 key={item.path}
                 to={item.path}
+                onClick={item.path === '/' && location.pathname === '/' ? showNewest : undefined}
                 className={`
                   relative flex flex-col items-center gap-0.5 py-1.5 px-2 rounded-lg text-xs transition-colors
                   ${active ? 'text-violet-400' : 'text-gray-500'}
@@ -309,16 +309,6 @@ const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, is
             </div>
           )}
         </div>
-      )}
-
-      {!isLoggedIn && isHomePage && !introDismissed && (
-        <Ostrich
-          show={!isLoggedIn && isHomePage}
-          onClose={() => setIntroDismissed(true)}
-          text="Nostr is the future of communication on the internet!"
-          linkText="Sign up or sign in now"
-          linkUrl="/generate-key"
-        />
       )}
     </>
   );

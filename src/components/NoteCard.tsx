@@ -1,5 +1,5 @@
 import { SimplePool } from "nostr-tools";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Link } from 'react-router-dom';
 import { nip19 } from 'nostr-tools';
 import React from "react";
@@ -8,8 +8,11 @@ import { ConnectionInfo, Metadata, User, ExtendedEvent, Reply } from "../utils/i
 import VideoEmbed from "./VideoEmbed";
 import ConnectionInfoDialog from './ConnectionInfoDialog';
 import { QuestionMarkCircleIcon } from '@heroicons/react/24/solid';
+import { ArrowPathRoundedSquareIcon } from '@heroicons/react/24/outline';
 import NoteActions, { RepostMenu } from './NoteActions';
 import { loadMetadata } from '../utils/metadataLoader';
+import NoteImages from './NoteImages';
+import ParentPreview from './ParentPreview';
 import AudioEmbed from "./AudioEmbed";
 
 interface Props {
@@ -32,6 +35,8 @@ interface Props {
     onUserClick: (pubkey: string) => void;
     referencedNoteInput: ExtendedEvent | null;
     reply?: Reply | null;
+    /** Shows long notes in full */
+    expanded?: boolean;
   }
 
   const NoteCard = React.memo(function NoteCard({
@@ -52,18 +57,17 @@ interface Props {
     replyDepth,
     rootEvent,
     onUserClick,
-    referencedNoteInput
+    referencedNoteInput,
+    expanded = false
   }: Props) {
     const [localDeleted, setLocalDeleted] = useState(deleted);
     const [userNpub, setUserNpub] = useState<string>('');
     const [imageUrls, setImageUrls] = useState<string[]>([]);
     const [processedContent, setProcessedContent] = useState<React.ReactNode[]>([]);
-    const [selectedImage, setSelectedImage] = useState<string | null>(null);
+    const [showAll, setShowAll] = useState(expanded);
     const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
     const [isConnectionInfoOpen, setIsConnectionInfoOpen] = useState(false);
     const [referencedNote, setReferencedNote] = useState<ExtendedEvent | null>(referencedNoteInput);
-    const [currentIndex, setCurrentIndex] = useState(0);
-    const carouselRef = useRef<HTMLDivElement>(null);
     const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
     const contentSubsRef = useRef<any[]>([]);
     const fetchedEntityIdsRef = useRef<Set<string>>(new Set());
@@ -82,24 +86,13 @@ interface Props {
     }, [pool, user.pubkey, event, repostedEvent, repliedEvent]);
 
 
-    const handleNext = () => {
-      if (currentIndex < imageUrls.length - 1) {
-          setCurrentIndex((prevIndex) => prevIndex + 1);
-      }
-    };
-
-    const handlePrev = () => {
-        if (currentIndex > 0) {
-            setCurrentIndex((prevIndex) => prevIndex - 1);
-        }
-    };
-
     const openConnectionInfo = (e: React.MouseEvent) => {
       e.stopPropagation();
       setIsConnectionInfoOpen(true);
     };
 
-    useEffect(() => {
+    // Before painting, so notes don't appear empty and then grow
+    useLayoutEffect(() => {
       contentSubsRef.current.forEach(s => s?.close());
       contentSubsRef.current = [];
 
@@ -122,18 +115,21 @@ interface Props {
       const pubkeysToFetch: string[] = [];
       const naddrToFetch: {pubkey: string, identifier: string}[] = [];
 
-      const parts: string[] = content.split(linkRegex);
+      // Shown separately below, so they shouldn't leave gaps in the text
+      const text = content.split(linkRegex)
+        .filter(part => !imageMatches.includes(part) && part !== youtubeLink)
+        .join('')
+        .replace(/\n\s*\n\s*\n/g, '\n\n')
+        .trim();
+      const parts: string[] = text.split(linkRegex);
       
       const processed = parts.map((part, index) => {
         if (part.match(linkRegex)) {
           if (audioMatches.includes(part)) return <AudioEmbed key={index} url={part} />;
           if (videoMatches.includes(part)) return <VideoEmbed key={index} url={part} />;
-          if (!imageMatches.includes(part) && part !== youtubeLink) {
-            return <a key={index} href={part} target="_blank" rel="noopener noreferrer" className="text-violet-400 hover:text-violet-300 hover:underline break-all">{part}</a>;
-          }
-          return null;
+          return <a key={index} href={part} target="_blank" rel="noopener noreferrer" className="text-violet-400 hover:text-violet-300 hover:underline break-all">{part}</a>;
         }
-        let result: (string | JSX.Element)[] = [];
+        const result: (string | JSX.Element)[] = [];
         let lastIndex = 0;
         let match;
 
@@ -151,10 +147,11 @@ interface Props {
             } else if (decoded.type === 'naddr' && decoded.data.kind === 30023) {
               naddrToFetch.push({pubkey: decoded.data.pubkey, identifier: decoded.data.identifier});
             }
-            if (decoded.type === 'npub') {
-              if (!metadata?.[decoded.data]) pubkeysToFetch.push(decoded.data);
-              const npub = nostrEntity.slice(6);
-              const name = metadata?.[decoded.data]?.name || npub;
+            if (decoded.type === 'npub' || decoded.type === 'nprofile') {
+              const pubkey = decoded.type === 'npub' ? decoded.data : decoded.data.pubkey;
+              if (!metadata?.[pubkey]) pubkeysToFetch.push(pubkey);
+              const npub = nip19.npubEncode(pubkey);
+              const name = metadata?.[pubkey]?.name || `${npub.slice(0, 12)}...`;
               result.push(
                 <Link key={`npub-${index}-${match.index}`} to={`/profile/${npub}`}
                   className="text-violet-400 hover:underline font-medium" onClick={(e) => e.stopPropagation()}>
@@ -166,12 +163,7 @@ interface Props {
                 eventIdsToFetch.push(decoded.data);
               }
             } else if (decoded.type !== 'nevent' && decoded.type !== 'naddr') {
-              result.push(
-                <Link key={`nostr-${index}-${match.index}`} to={`/profile/${nostrEntity.slice(6)}`}
-                  className="text-violet-400 hover:underline" onClick={(e) => e.stopPropagation()}>
-                  {nostrEntity}
-                </Link>
-              );
+              result.push(fullMatch);
             }
           } catch (error) {
             console.error("Error decoding Nostr entity:", error);
@@ -298,10 +290,6 @@ interface Props {
       }
     }, [user.pubkey]);
   
-    const handleImageClick = (url: string) => {
-      setSelectedImage(url);
-    };
-
     const formatTime = (timestamp: number) => {
       const now = Date.now() / 1000;
       const diff = now - timestamp;
@@ -320,6 +308,50 @@ interface Props {
       );
     }
 
+    if (repostedEvent) {
+      return (
+        <div>
+          <div className="flex items-center justify-between h-8 px-4">
+            <Link to={`/profile/${userNpub}`} className="flex items-center gap-2 min-w-0 text-xs font-medium text-gray-400 hover:text-gray-200">
+              <ArrowPathRoundedSquareIcon className="h-4 w-4 flex-shrink-0" />
+              <span className="truncate">{user.name} reposted</span>
+            </Link>
+            {!isPreview && (
+              <RepostMenu id={id} user={user} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={() => setLocalDeleted(true)} />
+            )}
+          </div>
+          <NoteCard
+            referencedNoteInput={null}
+            event={repostedEvent}
+            isPreview={isPreview}
+            id={repostedEvent.id}
+            content={repostedEvent.content}
+            user={{
+              name: metadata?.[repostedEvent.pubkey]?.name || `${nip19.npubEncode(repostedEvent.pubkey).slice(0, 12)}...`,
+              image: metadata?.[repostedEvent.pubkey]?.picture,
+              pubkey: repostedEvent.pubkey,
+              nip05: metadata?.[repostedEvent.pubkey]?.nip05
+            }}
+            created_at={repostedEvent.created_at}
+            hashtags={repostedEvent.tags.filter(tag => tag[0] === 't').map(tag => tag[1])}
+            pool={pool}
+            nostrExists={nostrExists}
+            keyValue={keyValue}
+            deleted={repostedEvent.deleted}
+            repostedEvent={null}
+            repliedEvent={null}
+            connectionInfo={connectionInfo}
+            rootEvent={null}
+            onUserClick={onUserClick}
+          />
+        </div>
+      );
+    }
+
+    const parent = repliedEvent ?? rootEvent;
+    const isLong = content.length > 700 || content.split('\n').length > 14;
+    const extraHashtags = [...new Set(hashtags.filter(Boolean))].filter(tag => !content.toLowerCase().includes(`#${tag.toLowerCase()}`));
+
     return (
       <div className="card p-4 hover:border-[var(--color-border-light)] transition-colors duration-150">
         {/* Header */}
@@ -330,6 +362,8 @@ interface Props {
                 <img
                   src={user.image}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   className="w-10 h-10 rounded-full object-cover ring-1 ring-white/10"
                 />
               </Link>
@@ -360,58 +394,23 @@ interface Props {
               </Link>
             </div>
           </div>
-          {!isPreview && repostedEvent && (
-            <RepostMenu id={id} user={user} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={() => setLocalDeleted(true)} />
+        </div>
+
+        {parent && <ParentPreview note={parent} author={metadata[parent.pubkey]} />}
+
+        {/* Content */}
+        <div className="text-[15px] text-gray-100 leading-relaxed mb-3 break-words">
+          <div className={isLong && !showAll ? 'max-h-72 overflow-hidden [mask-image:linear-gradient(black_70%,transparent)]' : undefined}>
+            {processedContent}
+          </div>
+          {isLong && !showAll && (
+            <button type="button" onClick={() => setShowAll(true)} className="mt-1 text-sm font-medium text-violet-400 hover:text-violet-300">
+              Show more
+            </button>
           )}
         </div>
 
-        {/* Content */}
-        <div className="text-sm text-gray-200 leading-relaxed mb-3 break-words">
-          <div>{processedContent}</div>
-        </div>
-
-        {/* Images */}
-        {imageUrls.length > 0 && (
-          <div className="mb-3 -mx-1">
-            {imageUrls.length > 1 && (
-              <div className="flex items-center justify-center gap-2 mb-2">
-                <button
-                  onClick={handlePrev}
-                  disabled={currentIndex === 0}
-                  className={`btn-ghost px-3 py-1 text-xs ${currentIndex === 0 ? 'opacity-30 cursor-not-allowed' : ''}`}
-                >
-                  Prev
-                </button>
-                <span className="text-xs text-gray-500">{currentIndex + 1} / {imageUrls.length}</span>
-                <button
-                  onClick={handleNext}
-                  disabled={currentIndex === imageUrls.length - 1}
-                  className={`btn-ghost px-3 py-1 text-xs ${currentIndex === imageUrls.length - 1 ? 'opacity-30 cursor-not-allowed' : ''}`}
-                >
-                  Next
-                </button>
-              </div>
-            )}
-            <div ref={carouselRef} className="overflow-hidden rounded-lg">
-              <div
-                className="flex transition-transform duration-300 ease-in-out"
-                style={{ transform: `translateX(-${currentIndex * 100}%)` }}
-              >
-                {imageUrls.map((url, index) => (
-                  <div key={index} className="w-full flex-shrink-0">
-                    <img
-                      src={url}
-                      alt={`Post content ${index + 1}`}
-                      className="w-full h-auto rounded-lg cursor-pointer object-cover"
-                      style={{ maxHeight: '500px' }}
-                      onClick={(e) => { e.stopPropagation(); handleImageClick(url); }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
+        {imageUrls.length > 0 && <NoteImages urls={imageUrls} tags={event?.tags ?? []} />}
 
         {/* YouTube */}
         {youtubeVideoId && (
@@ -419,6 +418,8 @@ interface Props {
             <iframe
               width="100%"
               height="315"
+              loading="lazy"
+              title="YouTube video"
               src={`https://www.youtube.com/embed/${youtubeVideoId}`}
               frameBorder="0"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
@@ -428,15 +429,9 @@ interface Props {
           </div>
         )}
 
-        {/* Referenced Note */}
+        {/* Quoted note */}
         {referencedNote && (
-          <div className="mb-3 border-l-2 border-violet-500/30 pl-3">
-            <div className="flex justify-between items-center mb-1.5">
-              <span className="text-xs text-gray-500">Referenced Note</span>
-              <Link to={`/note/${referencedNote.id}`} className="text-xs text-violet-400 hover:underline">
-                View
-              </Link>
-            </div>
+          <div className="mb-3">
             <NoteCard
               id={referencedNote.id}
               event={referencedNote}
@@ -464,44 +459,6 @@ interface Props {
           </div>
         )}
 
-        {/* Replied Event Label */}
-        {repliedEvent && (
-          <div className="mb-2 border-l-2 border-violet-500/30 pl-3">
-            <span className="text-xs text-gray-500">Replied</span>
-          </div>
-        )}
-
-        {/* Reposted Event */}
-        {repostedEvent && (
-          <div className="mb-3 border-l-2 border-violet-500/30 pl-3">
-            <span className="text-xs text-gray-500 mb-1.5 block">Reposted</span>
-            <NoteCard
-              referencedNoteInput={referencedNote}
-              event={repostedEvent}
-              isPreview={false}
-              id={repostedEvent.id}
-              content={repostedEvent.content}
-              user={{
-                name: metadata?.[repostedEvent.pubkey]?.name ?? `${nip19.npubEncode(repostedEvent.pubkey).slice(0, 12)}...`,
-                image: metadata?.[repostedEvent.pubkey]?.picture,
-                pubkey: repostedEvent.pubkey,
-                nip05: metadata?.[repostedEvent.pubkey]?.nip05
-              }}
-              created_at={repostedEvent.created_at}
-              hashtags={[]}
-              pool={pool}
-              nostrExists={nostrExists}
-              keyValue={keyValue}
-              deleted={repostedEvent.deleted}
-              repostedEvent={null}
-              repliedEvent={repliedEvent}
-              connectionInfo={null}
-              rootEvent={null}
-              onUserClick={onUserClick}
-            />
-          </div>
-        )}
-
         {/* Reply depth indicator */}
         {replyDepth && replyDepth > 0 && (
           <div 
@@ -511,10 +468,9 @@ interface Props {
         )}
 
         {/* Hashtags */}
-        {hashtags.length > 0 && (
+        {extraHashtags.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mb-3">
-            {hashtags
-              .filter((t) => hashtags.indexOf(t) === hashtags.lastIndexOf(t))
+            {extraHashtags
               .map((hashtag) => (
                 <Link
                   key={hashtag}
@@ -528,86 +484,8 @@ interface Props {
           </div>
         )}
 
-        {/* A repost has no responses of its own; the note inside shows them */}
-        {!isPreview && !repostedEvent && (
+        {!isPreview && (
           <NoteActions id={id} user={user} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={() => setLocalDeleted(true)} />
-        )}
-
-        {/* Full-size image overlay */}
-        {selectedImage && (
-          <div 
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50"
-            onClick={() => setSelectedImage(null)}
-          >
-            <img 
-              src={selectedImage} 
-              alt="Full size" 
-              className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg"
-              onClick={() => setSelectedImage(null)}
-            />
-          </div>
-        )}
-
-        {/* Replied To */}
-        {repliedEvent && (
-          <div className="mt-3 border-l-2 border-violet-500/30 pl-3">
-            <span className="text-xs text-gray-500 mb-1.5 block">Replied to</span>
-            <NoteCard
-              event={repliedEvent}
-              referencedNoteInput={null}
-              isPreview={false}
-              id={repliedEvent.id}
-              content={repliedEvent.content}
-              user={{
-                name: metadata?.[repliedEvent.pubkey]?.name ?? `${nip19.npubEncode(repliedEvent.pubkey).slice(0, 12)}...`,
-                image: metadata?.[repliedEvent.pubkey]?.picture,
-                pubkey: repliedEvent.pubkey,
-                nip05: metadata?.[repliedEvent.pubkey]?.nip05
-              }}
-              created_at={repliedEvent.created_at}
-              hashtags={[]}
-              pool={pool}
-              nostrExists={nostrExists}
-              keyValue={keyValue}
-              deleted={repliedEvent.deleted}
-              repostedEvent={null}
-              repliedEvent={null}
-              rootEvent={null}
-              connectionInfo={null}
-              onUserClick={onUserClick}
-            />
-          </div>
-        )}
-
-        {/* Root Event */}
-        {rootEvent && (
-          <div className="mt-3 border-l-2 border-violet-500/30 pl-3">
-            <span className="text-xs text-gray-500 mb-1.5 block">Original note</span>
-            <NoteCard
-              event={rootEvent}
-              referencedNoteInput={null}
-              isPreview={false}
-              id={rootEvent.id}
-              content={rootEvent.content}
-              user={{
-                name: metadata?.[rootEvent.pubkey]?.name ?? `${nip19.npubEncode(rootEvent.pubkey).slice(0, 12)}...`,
-                image: metadata?.[rootEvent.pubkey]?.picture,
-                pubkey: rootEvent.pubkey,
-                nip05: metadata?.[rootEvent.pubkey]?.nip05
-              }}
-              created_at={rootEvent.created_at}
-              hashtags={[]}
-              pool={pool}
-              nostrExists={nostrExists}
-              keyValue={keyValue}
-              deleted={rootEvent.deleted}
-              repostedEvent={null}
-              repliedEvent={null}
-              rootEvent={null}
-              connectionInfo={null}
-              onUserClick={onUserClick}
-            />
-          </div>
         )}
 
         <ConnectionInfoDialog

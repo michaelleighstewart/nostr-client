@@ -232,6 +232,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
       <NoteCard
         referencedNoteInput={null}
         isPreview={false}
+        expanded
         id={post.id}
         event={event}
         content={post.content}

@@ -1,7 +1,7 @@
 import { Event, SimplePool } from 'nostr-tools';
-import { RELAYS } from './constants';
 import { readJson, safeSetItem } from './cachingUtils';
 import { getFollowedPubkeys } from './profileUtils';
+import { queryFast } from './relayPool';
 
 /**
  * Signed-out visitors see posts from accounts these people follow, because the
@@ -40,7 +40,7 @@ export async function getPublicFeedAuthors(pool: SimplePool): Promise<string[]> 
   }
 
   const newest = new Map<string, Event>();
-  for (const event of await pool.querySync(RELAYS, { kinds: [3], authors: FEED_CURATORS })) {
+  for (const event of await queryFast(pool, { kinds: [3], authors: FEED_CURATORS })) {
     const existing = newest.get(event.pubkey);
     if (!existing || event.created_at > existing.created_at) newest.set(event.pubkey, event);
   }
