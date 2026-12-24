@@ -17,7 +17,7 @@ import { Link } from 'react-router-dom';
 import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache } from '../utils/cachingUtils';
 import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
 import { FeedSource, buildFeedFilter, getFeedSource } from '../utils/algoUtils';
-import { attachRelated, fetchWindow, rankWindow } from '../utils/rankedFeed';
+import { fetchWindow, rankWindow, takeNotes } from '../utils/rankedFeed';
 import { RankedNote, isRanked } from '../utils/ranking';
 import { loadMetadata } from '../utils/metadataLoader';
 import { getPublicFeedAuthors } from '../utils/publicFeed';
@@ -108,11 +108,13 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     }, [batchFetchMetadata]);
 
     /** Takes the next notes off the ranked list and shows them below the ones already there. */
-    const showNextRanked = useCallback(async (pool: SimplePool, via: Map<string, string>, isCurrent: () => boolean) => {
-      const next = rankedRef.current.splice(0, RANKED_PER_LOAD);
-      const notes = await attachRelated(pool, next.map(({ event }) => event));
+    const showNextRanked = useCallback(async (
+      pool: SimplePool, algorithm: AlgorithmSettings, via: Map<string, string>, isCurrent: () => boolean
+    ) => {
+      const next = await takeNotes(pool, rankedRef.current, algorithm, RANKED_PER_LOAD);
       if (!isCurrent()) return;
-      setReasons(prev => new Map([...prev, ...next.map(({ event, reasons }): [string, string[]] => [event.id, reasons])]));
+      const notes = next.map(({ note }) => note);
+      setReasons(prev => new Map([...prev, ...next.map(({ note, reasons }): [string, string[]] => [note.id, reasons])]));
       setStreamedEvents(prev => [...prev, ...notes]);
       loadFeedMetadata(notes, via);
     }, [loadFeedMetadata]);
@@ -162,7 +164,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           if (!isCurrent()) return;
           rankedRef.current = ranked;
           setStreamedEvents([]);
-          await showNextRanked(props.pool, via, isCurrent);
+          await showNextRanked(props.pool, activeAlgorithm, via, isCurrent);
           return;
         }
 
@@ -238,7 +240,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
 
       if (feed.algorithm && isRanked(feed.algorithm)) {
         if (rankedRef.current.length === 0) showCustomToast("That's everything from this time window");
-        await showNextRanked(props.pool, connections, isCurrent);
+        await showNextRanked(props.pool, feed.algorithm, connections, isCurrent);
         if (isCurrent()) setLoadingMore(false);
         return;
       }

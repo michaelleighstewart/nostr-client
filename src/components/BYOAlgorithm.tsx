@@ -5,7 +5,8 @@ import { PlusCircleIcon, UserCircleIcon, XMarkIcon } from '@heroicons/react/24/o
 import Loading from './Loading';
 import AlgorithmPreview from './AlgorithmPreview';
 import { AlgorithmSettings, DEFAULT_ALGORITHM, RankingWeights, deleteAlgorithm, draftFromState, getAlgorithms, saveAlgorithm } from '../utils/algoStorage';
-import { isRanked } from '../utils/ranking';
+import { isNewestFirst, isRanked } from '../utils/ranking';
+import { addTopics } from '../utils/topics';
 import { showCustomToast } from './CustomToast';
 import { getUserPublicKey } from '../utils/profileUtils';
 import { Metadata } from '../utils/interfaces';
@@ -61,6 +62,12 @@ const INCLUDES = [
   { key: 'byoReposts', label: 'Reposts' },
   { key: 'byoReplies', label: 'Replies' },
 ] as const;
+
+const TOPIC_LISTS = [
+  { key: 'boost', label: 'Show more about', placeholder: 'bitcoin, #art, world cup' },
+  { key: 'mute', label: 'Hide notes about', placeholder: 'politics, #ad' },
+] as const;
+const NOTHING_TYPED = { boost: '', mute: '' };
 
 interface PickedPeopleProps {
   people: string[];
@@ -130,6 +137,8 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
   // The algorithm being edited. Nothing is stored until it is saved.
   const [draft, setDraft] = useState<AlgorithmSettings | null>(null);
   const [choosingStart, setChoosingStart] = useState(false);
+  // Topics typed but not added yet, which saving adds too
+  const [typed, setTyped] = useState(NOTHING_TYPED);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -165,17 +174,34 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
     return <Loading vCentered={false} />;
   }
 
+  /** Moves on to another algorithm, or none. */
+  const edit = (algorithm: AlgorithmSettings | null) => {
+    setDraft(algorithm);
+    setTyped(NOTHING_TYPED);
+  };
+
   const isNew = draft?.algoId === 'new';
   const includesNothing = !!draft && !INCLUDES.some(({ key }) => draft[key]);
   const hasNobody = draft?.people?.length === 0;
   const update = (changes: Partial<AlgorithmSettings>) => setDraft(prev => prev && { ...prev, ...changes });
 
+  /** The algorithm with any typed topics added. The latest choice wins if one is both boosted and muted. */
+  const withTopics = (algorithm: AlgorithmSettings, { boost, mute }: typeof NOTHING_TYPED): AlgorithmSettings => {
+    const boosted = addTopics([], boost);
+    const muted = addTopics([], mute);
+    return {
+      ...algorithm,
+      boost: addTopics(algorithm.boost.filter(topic => !muted.includes(topic)), boost),
+      mute: addTopics(algorithm.mute.filter(topic => !boosted.includes(topic)), mute).filter(topic => !boosted.includes(topic))
+    };
+  };
+
   const handleSave = () => {
     if (!draft) return;
     try {
-      const saved = saveAlgorithm(userPublicKey, { ...draft, name: draft.name.trim() });
+      const saved = saveAlgorithm(userPublicKey, { ...withTopics(draft, typed), name: draft.name.trim() });
       setAlgorithms(getAlgorithms(userPublicKey));
-      setDraft(saved);
+      edit(saved);
       showCustomToast('Algorithm saved. Choose it at the top of your feed.', 'success');
     } catch (err) {
       console.error('Error saving algorithm:', err);
@@ -188,7 +214,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
     deleteAlgorithm(userPublicKey, draft.algoId);
     const remaining = getAlgorithms(userPublicKey);
     setAlgorithms(remaining);
-    setDraft(remaining[0] ?? null);
+    edit(remaining[0] ?? null);
   };
 
   if (!draft || choosingStart) {
@@ -202,7 +228,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
               key={settings.name}
               className="card p-4 text-left hover:border-violet-500 transition-colors"
               onClick={() => {
-                setDraft({ ...DEFAULT_ALGORITHM, ...settings });
+                edit({ ...DEFAULT_ALGORITHM, ...settings });
                 setChoosingStart(false);
               }}
             >
@@ -225,7 +251,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
             <select
               id="algorithm"
               value={draft.algoId}
-              onChange={e => setDraft(algorithms.find(a => a.algoId === e.target.value) ?? null)}
+              onChange={e => edit(algorithms.find(a => a.algoId === e.target.value) ?? null)}
               className="input-field flex-grow"
             >
               {algorithms.map(algo => (
@@ -310,9 +336,57 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
               </div>
             ))}
           </div>
-          {!isRanked(draft) && (
+          {isNewestFirst(draft) && (
             <p className="text-sm text-gray-400 mt-4">Notes are listed newest first until you turn something else up.</p>
           )}
+        </div>
+        <div className="card px-4 py-8 sm:p-8 relative">
+          <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">Topics</span>
+          <div className="space-y-5">
+            {TOPIC_LISTS.map(({ key, label, placeholder }) => (
+              <form
+                key={key}
+                onSubmit={e => {
+                  e.preventDefault();
+                  setDraft(withTopics(draft, { ...NOTHING_TYPED, [key]: typed[key] }));
+                  setTyped({ ...typed, [key]: '' });
+                }}
+              >
+                <label htmlFor={key} className="block text-sm font-medium mb-2">{label}</label>
+                <div className="flex gap-2">
+                  <input
+                    id={key}
+                    type="text"
+                    value={typed[key]}
+                    onChange={e => setTyped({ ...typed, [key]: e.target.value })}
+                    className="input-field flex-1 min-w-0"
+                    placeholder={placeholder}
+                    autoCapitalize="none"
+                    autoComplete="off"
+                  />
+                  <button type="submit" className="btn-secondary" disabled={!typed[key].trim()}>Add</button>
+                </div>
+                {draft[key].length > 0 && (
+                  <ul className="flex flex-wrap gap-2 mt-3">
+                    {draft[key].map(topic => (
+                      <li key={topic} className="flex items-center gap-2 max-w-full bg-white/5 rounded-full py-1 px-3">
+                        <span className="text-sm truncate">{topic}</span>
+                        <button
+                          type="button"
+                          onClick={() => update({ [key]: draft[key].filter(t => t !== topic) })}
+                          title="Remove"
+                          aria-label={`Remove ${topic}`}
+                        >
+                          <XMarkIcon className="h-4 w-4 text-gray-400 hover:text-white" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </form>
+            ))}
+          </div>
+          <p className="text-sm text-gray-400 mt-4">Matches whole words, phrases and hashtags. Start with # to match only the hashtag.</p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -353,7 +427,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
             {isNew ? 'Create Algorithm' : 'Update Algorithm'}
           </button>
           {isNew
-            ? <button onClick={() => setDraft(algorithms[0] ?? null)} className="btn-secondary flex-1">Cancel</button>
+            ? <button onClick={() => edit(algorithms[0] ?? null)} className="btn-secondary flex-1">Cancel</button>
             : <button onClick={handleDelete} className="btn-secondary flex-1">Delete</button>}
         </div>
       </div>
