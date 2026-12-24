@@ -153,7 +153,7 @@ export function countEvent(event: Event): void {
       if ((id = noteIds[noteIds.length - 1])) setReaction(id, event.pubkey, event.content, event.created_at);
       break;
     case 9735: {
-      const sender = zapSender(event);
+      const sender = getZapRequest(event)?.pubkey;
       if (sender && (id = noteIds[0])) getEntry(id).zaps.add(sender);
       break;
     }
@@ -167,10 +167,10 @@ function setReaction(id: string, person: string, content: string, at: number) {
 }
 
 /** Wallet services sign zap receipts, but only the sender can sign the request inside. */
-function zapSender(event: Event): string | null {
+export function getZapRequest(event: Event): Event | null {
   try {
     const request: Event = JSON.parse(event.tags.find(tag => tag[0] === 'description')?.[1] ?? '');
-    return request.kind === 9734 && verifyEvent(request) ? request.pubkey : null;
+    return request.kind === 9734 && verifyEvent(request) ? request : null;
   } catch {
     return null;
   }

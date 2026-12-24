@@ -1,8 +1,6 @@
 import { RefObject, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 import { Feed, Viewer, getFeed } from './feed';
 
-/** Height of the bar at the top, which covers the notes behind it */
-const NAV_HEIGHT = 56;
 const RESTORE_TIME = 1000;
 
 const noteElements = (list: HTMLElement | null) => [...list?.querySelectorAll<HTMLElement>('[data-note]') ?? []];
@@ -45,7 +43,7 @@ export function useFeed(viewer: Viewer, listRef: RefObject<HTMLElement>): Feed {
     const onScroll = () => {
       queued ||= requestAnimationFrame(() => {
         queued = 0;
-        const first = noteElements(listRef.current).find(element => element.getBoundingClientRect().bottom > NAV_HEIGHT);
+        const first = noteElements(listRef.current).find(element => element.getBoundingClientRect().bottom > 0);
         feed.anchor = first && window.scrollY > 0
           ? { id: first.dataset.note!, top: first.getBoundingClientRect().top }
           : null;

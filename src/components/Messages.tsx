@@ -1,12 +1,18 @@
-import { useRelaysReady } from '../utils/relayPool';
-import React, { useState, useEffect } from 'react';
+import { PencilSquareIcon } from '@heroicons/react/24/outline';
+import { Event, SimplePool } from 'nostr-tools';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { markMessagesViewed } from '../utils/alerts';
 import { RELAYS } from '../utils/constants';
-import { getUserPublicKey } from '../utils/profileUtils';
-import Loading from './Loading';
-import { SimplePool, Event } from 'nostr-tools';
-import NewMessageDialog from './NewMessageDialog';
+import { shortNpub, timeAgo } from '../utils/format';
+import { validatePrivateKey } from '../utils/helperFunctions';
+import { Metadata } from '../utils/interfaces';
+import { decryptMessage } from '../utils/messageUtils';
 import { loadMetadata } from '../utils/metadataLoader';
+import { useViewer } from '../utils/noteStats';
+import { queryRelay } from '../utils/relayPool';
+import NewMessageDialog from './NewMessageDialog';
+import { Avatar, EmptyState, PageHeader, RowPlaceholders } from './ui';
 
 interface MessagesProps {
   keyValue: string;
@@ -14,130 +20,98 @@ interface MessagesProps {
   nostrExists: boolean | null;
 }
 
-interface MessageGroup {
-  pubkey: string;
-  messages: Event[];
-  userInfo: UserInfo | null;
-}
-
-interface UserInfo {
-  name: string;
-  picture: string;
-}
-
-const Messages: React.FC<MessagesProps> = ({ keyValue, pool, nostrExists }) => {
-  const [messageGroups, setMessageGroups] = useState<MessageGroup[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function Messages({ keyValue, pool, nostrExists }: MessagesProps) {
+  const viewer = useViewer();
+  const [events, setEvents] = useState<Map<string, Event>>(new Map());
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [profiles, setProfiles] = useState<Record<string, Metadata>>({});
+  const [previews, setPreviews] = useState<Record<string, string>>({});
   const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const isPoolReady = useRelaysReady(pool);
-
 
   useEffect(() => {
-    if (!isPoolReady) return;
-    if (!pool) return;
-    let sub: ReturnType<SimplePool['subscribeMany']> | undefined;
+    if (!pool || !viewer) return;
     let cancelled = false;
-
-    getUserPublicKey(nostrExists ?? false, keyValue).then(userPubkey => {
+    let anyAnswered = false;
+    const asking = RELAYS.flatMap(relay => [{ kinds: [4], authors: [viewer] }, { kinds: [4], '#p': [viewer] }].map(async filter => {
+      const { events: found, answered } = await queryRelay(pool, relay, filter);
       if (cancelled) return;
-      sub = pool.subscribeMany(
-        RELAYS,
-        [
-          { kinds: [4], authors: [userPubkey] },
-          { kinds: [4], '#p': [userPubkey] }
-        ],
-        {
-          onevent(event: Event) {
-            const otherPubkey = event.pubkey === userPubkey ? event.tags.find(tag => tag[0] === 'p')?.[1] : event.pubkey;
-            if (!otherPubkey) return;
-            setMessageGroups(prevGroups => {
-              const group = prevGroups.find(g => g.pubkey === otherPubkey);
-              if (!group) return [...prevGroups, { pubkey: otherPubkey, messages: [event], userInfo: null }];
-              if (group.messages.some(m => m.id === event.id)) return prevGroups;
-              const messages = [...group.messages, event].sort((a, b) => a.created_at - b.created_at);
-              return prevGroups.map(g => g === group ? { ...g, messages } : g);
-            });
-          },
-          oneose() {
-            setLoading(false);
-          },
-        }
-      );
-    }).catch(error => {
-      console.error('Error loading messages:', error);
-      setLoading(false);
-    });
+      if (found.length > 0) setEvents(current => new Map([...current, ...found.map((event): [string, Event] => [event.id, event])]));
+      if (answered) {
+        anyAnswered = true;
+        markMessagesViewed(viewer);
+      }
+      if (found.length > 0) setStatus('ready');
+    }));
+    // One relay having nothing doesn't mean there's nothing
+    Promise.all(asking).then(() => { if (!cancelled) setStatus(anyAnswered ? 'ready' : 'failed'); });
+    return () => { cancelled = true; };
+  }, [pool, viewer]);
 
-    return () => {
-      cancelled = true;
-      sub?.close();
-    };
-  }, [nostrExists, isPoolReady]);
+  /** The latest message with each person, newest first */
+  const conversations = useMemo(() => {
+    const latest = new Map<string, Event>();
+    for (const event of events.values()) {
+      const other = event.pubkey === viewer ? event.tags.find(tag => tag[0] === 'p')?.[1] : event.pubkey;
+      if (other && /^[0-9a-f]{64}$/.test(other) && (latest.get(other)?.created_at ?? 0) < event.created_at) latest.set(other, event);
+    }
+    return [...latest].sort((a, b) => b[1].created_at - a[1].created_at);
+  }, [events, viewer]);
 
-
-  const contactKeys = messageGroups.map(group => group.pubkey).join();
+  const people = conversations.map(([pubkey]) => pubkey).join();
   useEffect(() => {
-    if (!pool || !contactKeys) return;
-    loadMetadata(pool, contactKeys.split(',')).then(loaded => {
-      setMessageGroups(prevGroups => prevGroups.map(group => {
-        const m = loaded[group.pubkey];
-        return m ? { ...group, userInfo: { name: m.name || '', picture: m.picture || '' } } : group;
-      }));
+    if (!pool || !people) return;
+    let cancelled = false;
+    loadMetadata(pool, people.split(',')).then(loaded => { if (!cancelled) setProfiles(current => ({ ...current, ...loaded })); });
+    return () => { cancelled = true; };
+  }, [pool, people]);
+
+  // Extensions can ask the user to approve each message, so previews are only for those using a key
+  useEffect(() => {
+    if (nostrExists || !validatePrivateKey(keyValue)) return;
+    let cancelled = false;
+    conversations.forEach(([other, event]) => {
+      decryptMessage(other, event.content, false, keyValue)
+        .then(text => { if (!cancelled) setPreviews(current => ({ ...current, [event.id]: text })); })
+        .catch(() => { /* shown without a preview */ });
     });
-  }, [pool, contactKeys]);
-
-  const latest = (group: MessageGroup) => group.messages[group.messages.length - 1].created_at;
-  const sortedGroups = [...messageGroups].sort((a, b) => latest(b) - latest(a));
-
-  if (loading) return <div className="h-screen"><Loading vCentered={false} /></div>;
+    return () => { cancelled = true; };
+  }, [conversations, nostrExists, keyValue]);
 
   return (
-    <div className="container mx-auto px-4 pt-4 pb-20 md:pb-8">
-      <h1 className="text-2xl font-bold mb-4">Messages</h1>
-      <div>
-      <button
-        onClick={() => setIsDialogOpen(true)}
-        className="mb-4 btn-primary mt-[16px] mb-[16px]"
-      >
-          Send New Message
+    <div className="page">
+      <PageHeader title="Messages">
+        <button type="button" onClick={() => setIsDialogOpen(true)} className="btn-primary text-sm flex items-center gap-2">
+          <PencilSquareIcon className="h-4 w-4" />
+          New message
         </button>
-      </div>
-      <div className="p-[16px]">
-        {sortedGroups.map((group) => (
-          <Link
-            key={group.pubkey}
-            to={`/conversation/${group.pubkey}`}
-            className="card block p-4 hover:bg-white/5 transition-colors mb-2"
-          >
-            <div className="flex items-center pl-[16px] pr-[16px]">
-              {group.userInfo?.picture && (
-                <img
-                  src={group.userInfo.picture}
-                  alt={group.userInfo.name || "User"}
-                  className="w-[64px] h-[64px] rounded-full object-cover mr-4"
-                />
-              )}
-              <div className="flex-grow">
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold">{group.userInfo?.name || group.pubkey.slice(0, 8)}</span>
-                  <span className="text-sm text-gray-500">
-                    {new Date(group.messages[group.messages.length - 1].created_at * 1000).toLocaleString()}
+      </PageHeader>
+      {conversations.length === 0 ? (
+        status === 'loading' ? <RowPlaceholders />
+          : status === 'failed' ? <EmptyState title="Can't reach any relays right now">Try again in a moment.</EmptyState>
+            : <EmptyState title="No messages yet">Start a conversation with someone you know.</EmptyState>
+      ) : (
+        <ul className="card divide-y divide-white/5 overflow-hidden">
+          {conversations.map(([other, event]) => (
+            <li key={other}>
+              <Link to={`/conversation/${other}`} className="flex items-center gap-3 p-4 hover:bg-white/[0.03] transition-colors">
+                <Avatar src={profiles[other]?.picture} name={profiles[other]?.name} size="lg" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-2">
+                    <span className="text-sm font-semibold text-white truncate flex-1">{profiles[other]?.name || shortNpub(other)}</span>
+                    <span className="text-xs font-normal text-gray-500 flex-shrink-0">{timeAgo(event.created_at)}</span>
                   </span>
-                </div>
-              </div>
-            </div>
-          </Link>
-        ))}
-      </div>
-      <NewMessageDialog
-        isOpen={isDialogOpen}
-        onClose={() => setIsDialogOpen(false)}
-        pool={pool}
-        nostrExists={nostrExists}
-        keyValue={keyValue}
-      />
+                  {previews[event.id] && (
+                    <span className="block text-sm font-normal text-gray-400 truncate">
+                      {event.pubkey === viewer && 'You: '}{previews[event.id]}
+                    </span>
+                  )}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      <NewMessageDialog isOpen={isDialogOpen} onClose={() => setIsDialogOpen(false)} pool={pool} nostrExists={nostrExists} keyValue={keyValue} />
     </div>
   );
-};
-
-export default Messages;
+}

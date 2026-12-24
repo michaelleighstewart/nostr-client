@@ -109,12 +109,19 @@ export class Feed {
 
   // ---- Showing and hiding the page
 
+  /** Can be called before the page is ready, to get ahead. */
+  start() {
+    if (this.started) return;
+    this.started = true;
+    this.closedAt = Date.now();
+    this.load();
+  }
+
   open(view: FeedView): () => void {
     this.view = view;
     if (!this.started) {
-      this.started = true;
-      this.load();
-    } else {
+      this.start();
+    } else if (this.state.status !== 'loading') {
       this.set({ algorithms: this.state.pubkey ? getAlgorithms(this.state.pubkey) : [] });
       const { algorithm, algorithms, status } = this.state;
       const saved = algorithms.find(a => a.algoId === algorithm?.algoId) ?? null;

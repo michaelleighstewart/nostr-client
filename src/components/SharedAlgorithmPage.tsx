@@ -48,7 +48,7 @@ const SharedAlgorithmPage: React.FC<Props> = ({ pool, isLoggedIn }) => {
 
   const npub = nip19.npubEncode(shared.event.pubkey);
   return (
-    <div className="pt-4 pb-20 md:pb-8 px-4 max-w-2xl mx-auto">
+    <div className="page">
       <h1 className="text-lg font-bold break-words">{algorithm.name}</h1>
       <p className="text-sm text-gray-400 mb-4">
         A feed algorithm shared by{' '}

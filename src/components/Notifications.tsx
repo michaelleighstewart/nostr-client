@@ -1,11 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { SimplePool, Event } from 'nostr-tools';
-import { RELAYS } from '../utils/constants';
-import Loading from './Loading';
+import { ArrowPathRoundedSquareIcon, AtSymbolIcon, BoltIcon, ChatBubbleOvalLeftIcon, HeartIcon } from '@heroicons/react/24/solid';
+import { Event, SimplePool, nip19 } from 'nostr-tools';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { nip19 } from 'nostr-tools';
-import { loadMetadata } from "../utils/metadataLoader";
-import { getUserPublicKey } from "../utils/profileUtils";
+import { ALERT_DAYS, Alert, AlertType, alertFilter, groupAlerts, isAlertFor, lastViewedAlerts, markAlertsViewed } from '../utils/alerts';
+import { getParentId } from '../utils/algoUtils';
+import { RELAYS } from '../utils/constants';
+import { shortNpub, timeAgo, toPlainText } from '../utils/format';
+import { Metadata } from '../utils/interfaces';
+import { loadMetadata } from '../utils/metadataLoader';
+import { useViewer } from '../utils/noteStats';
+import { queryFast, queryRelay } from '../utils/relayPool';
+import { Avatar, EmptyState, PageHeader, RowPlaceholders } from './ui';
 
 interface NotificationsProps {
   pool: SimplePool | null;
@@ -13,120 +18,121 @@ interface NotificationsProps {
   keyValue: string;
 }
 
-interface Notification {
-  id: string;
-  pubkey: string;
-  content: string;
-  created_at: number;
-  kind: number;
-}
+const PAGE_SIZE = 30;
+const FACES = 5;
 
-interface UserMetadata {
-  name?: string;
-  picture?: string;
-}
+const LOOKS: Record<AlertType, { icon: typeof HeartIcon; color: string; text: string }> = {
+  reply: { icon: ChatBubbleOvalLeftIcon, color: 'text-sky-400', text: 'replied to you' },
+  mention: { icon: AtSymbolIcon, color: 'text-violet-400', text: 'mentioned you' },
+  like: { icon: HeartIcon, color: 'text-pink-500', text: 'liked your note' },
+  repost: { icon: ArrowPathRoundedSquareIcon, color: 'text-emerald-400', text: 'reposted your note' },
+  zap: { icon: BoltIcon, color: 'text-amber-400', text: 'zapped you' }
+};
 
-const Notifications: React.FC<NotificationsProps> = ({ pool, nostrExists, keyValue }) => {
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [userMetadata, setUserMetadata] = useState<Record<string, UserMetadata>>({});
+export default function Notifications({ pool }: NotificationsProps) {
+  const viewer = useViewer();
+  const [events, setEvents] = useState<Map<string, Event>>(new Map());
+  const [notes, setNotes] = useState<Map<string, Event>>(new Map());
+  const [profiles, setProfiles] = useState<Record<string, Metadata>>({});
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [shown, setShown] = useState(PAGE_SIZE);
+  // Remembered from before this visit marked everything as seen
+  const seenBefore = useMemo(() => viewer ? lastViewedAlerts(viewer) : 0, [viewer]);
 
   useEffect(() => {
-    if (!pool) return;
-    let sub: ReturnType<SimplePool['subscribeMany']> | undefined;
+    if (!pool || !viewer) return;
     let cancelled = false;
-
-    const fetchNotifications = async () => {
-      const pk = await getUserPublicKey(nostrExists ?? false, keyValue);
+    let answeredCount = 0;
+    // Shown as soon as the first relay answers, and added to by the others
+    const asking = RELAYS.map(async relay => {
+      const { events: found, answered } = await queryRelay(pool, relay, alertFilter(viewer));
+      const relevant = found.filter(event => isAlertFor(event, viewer));
+      const ids = [...new Set(relevant.map(event =>
+        event.kind === 1 ? getParentId(event.tags) : event.tags.filter(tag => tag[0] === 'e').pop()?.[1]))]
+        .filter((id): id is string => /^[0-9a-f]{64}$/.test(id ?? ''));
+      const about = ids.length > 0 ? await queryFast(pool, { ids }, count => count >= ids.length) : [];
       if (cancelled) return;
-
-      sub = pool.subscribeMany(
-        RELAYS,
-        [
-          {
-            kinds: [1, 7], // Text notes and reactions
-            '#p': [pk],
-            since: Math.floor(Date.now() / 1000) - 24 * 60 * 60 // Last 24 hours
-          }
-        ],
-        {
-          onevent(event: Event) {
-            setNotifications(prev => {
-              const existingNotification = prev.find(n => n.id === event.id);
-              if (existingNotification) {
-                return prev; // Skip duplicate
-              }
-              return [
-                ...prev,
-                {
-                  id: event.id,
-                  pubkey: event.pubkey,
-                  content: event.content,
-                  created_at: event.created_at,
-                  kind: event.kind
-                }
-              ].sort((a, b) => b.created_at - a.created_at);
-            });
-          },
-          oneose() {
-            setLoading(false);
-          }
-        }
-      );
-
-    };
-
-    fetchNotifications().catch(error => {
-      console.error('Error loading notifications:', error);
-      setLoading(false);
+      setNotes(current => new Map([...current, ...about.map((note): [string, Event] => [note.id, note])]));
+      setEvents(current => new Map([...current, ...relevant.map((event): [string, Event] => [event.id, event])]));
+      if (answered) {
+        answeredCount++;
+        setStatus('ready');
+        markAlertsViewed(viewer);
+      }
     });
-    return () => {
-      cancelled = true;
-      sub?.close();
-    };
-  }, [pool, nostrExists, keyValue]);
+    Promise.all(asking).then(() => { if (!cancelled && answeredCount === 0) setStatus('failed'); });
+    return () => { cancelled = true; };
+  }, [pool, viewer]);
+
+  const alerts = useMemo(() => viewer ? groupAlerts([...events.values()], notes, viewer) : [], [events, notes, viewer]);
+  const visible = alerts.slice(0, shown);
+  const people = [...new Set(visible.flatMap(alert => alert.people.slice(0, FACES)))].join();
 
   useEffect(() => {
-    if (!pool || notifications.length === 0) return;
-
-    loadMetadata(pool, notifications.map(n => n.pubkey))
-      .then(loaded => setUserMetadata(prev => ({ ...prev, ...loaded })));
-  }, [pool, notifications]);
-
-  if (loading) return <div className="h-screen"><Loading vCentered={false} /></div>;
+    if (!pool || !people) return;
+    let cancelled = false;
+    loadMetadata(pool, people.split(',')).then(loaded => { if (!cancelled) setProfiles(current => ({ ...current, ...loaded })); });
+    return () => { cancelled = true; };
+  }, [pool, people]);
 
   return (
-    <div className="pt-4 pb-20 md:pb-8 px-4">
-      <h2 className="text-2xl font-bold mb-4">Notifications</h2>
-      {notifications.length === 0 ? (
-        <p>No new notifications.</p>
+    <div className="page">
+      <PageHeader title="Alerts" />
+      {alerts.length === 0 ? (
+        status === 'loading' ? <RowPlaceholders />
+          : status === 'failed' ? <EmptyState title="Can't reach any relays right now">Try again in a moment.</EmptyState>
+            : <EmptyState title="Nothing in the last two weeks">Likes, replies, reposts and zaps show up here.</EmptyState>
       ) : (
-        <ul>
-          {notifications.map((notification) => {
-            const userData = userMetadata[notification.pubkey] || {};
-            return (
-              <li key={notification.id} className="card mb-4 p-4 flex items-center">
-                <div>
-                  <Link to={`/profile/${nip19.npubEncode(notification.pubkey)}`} className="font-bold text-violet-400 hover:text-violet-300">
-                    {userData.name || notification.pubkey.slice(0, 8) + '...'}
-                  </Link>
-                  {notification.kind === 1 ? (
-                    <span> mentioned you in a note: </span>
-                  ) : (
-                    <span> reacted to your note </span>
-                  )}
-                  <p className="mt-2">{notification.content}</p>
-                  <span className="text-sm text-gray-400">
-                    {new Date(notification.created_at * 1000).toLocaleString()}
-                  </span>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <ul className="card divide-y divide-white/5 overflow-hidden">
+            {visible.map(alert => (
+              <AlertRow key={alert.id} alert={alert} own={alert.noteId ? notes.get(alert.noteId) : undefined}
+                profiles={profiles} isNew={seenBefore > 0 && alert.at > seenBefore} />
+            ))}
+          </ul>
+          {alerts.length > shown ? (
+            <div className="text-center mt-4">
+              <button type="button" className="btn-secondary text-sm" onClick={() => setShown(shown + PAGE_SIZE)}>Show more</button>
+            </div>
+          ) : (
+            <p className="text-center text-sm text-gray-500 py-6">That's everything from the last {ALERT_DAYS} days</p>
+          )}
+        </>
       )}
     </div>
   );
-};
+}
 
-export default Notifications;
+function AlertRow({ alert, own, profiles, isNew }: { alert: Alert; own: Event | undefined; profiles: Record<string, Metadata>; isNew: boolean }) {
+  const { icon: Icon, color, text } = LOOKS[alert.type];
+  const [first, ...others] = alert.people;
+  const name = (pubkey: string) => profiles[pubkey]?.name || shortNpub(pubkey);
+  const target = alert.note?.id ?? alert.noteId;
+  const written = alert.note && (toPlainText(alert.note.content) || 'Shared a link or picture');
+  const about = own && (toPlainText(own.content) || 'Your picture or link');
+  return (
+    <li className={`relative flex gap-3 p-4 transition-colors hover:bg-white/[0.03] ${isNew ? 'bg-violet-500/[0.07]' : ''}`}>
+      <Icon className={`h-5 w-5 mt-1.5 flex-shrink-0 ${color}`} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1 mb-1.5">
+          {alert.people.slice(0, FACES).map(pubkey => (
+            // Above the link that covers the row
+            <Link key={pubkey} to={`/profile/${nip19.npubEncode(pubkey)}`} title={name(pubkey)} className="relative z-10">
+              <Avatar src={profiles[pubkey]?.picture} name={profiles[pubkey]?.name} size="sm" />
+            </Link>
+          ))}
+          <span className="ml-auto text-xs text-gray-500 flex-shrink-0">{timeAgo(alert.at)}</span>
+        </div>
+        <p className="text-sm text-gray-300 break-words">
+          <span className="font-semibold text-white">{name(first)}</span>
+          {others.length > 0 && ` and ${others.length} ${others.length === 1 ? 'other' : 'others'}`} {text}
+          {alert.sats > 0 && <span className="text-amber-400 font-semibold"> {alert.sats.toLocaleString()} sats</span>}
+          {alert.emojis.length > 0 && <span> {alert.emojis.slice(0, 5).join(' ')}</span>}
+        </p>
+        {written && <p className="text-[15px] text-gray-100 mt-1 line-clamp-3 break-words">{written}</p>}
+        {about && <p className="text-sm text-gray-500 mt-1 line-clamp-2 break-words">{about}</p>}
+      </div>
+      {target && <Link to={`/note/${target}`} className="absolute inset-0" aria-label="Open note" />}
+    </li>
+  );
+}

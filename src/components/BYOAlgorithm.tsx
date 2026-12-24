@@ -283,7 +283,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
 
   if (!draft || choosingStart) {
     return (
-      <div className="pt-4 pb-20 md:pb-8 px-4 max-w-2xl mx-auto">
+      <div className="page">
         {syncNote}
         <h1 className="text-lg font-bold mb-1">Build your own feed</h1>
         <p className="text-sm text-gray-400 mb-4">Pick a starting point. You can change everything about it.</p>
@@ -308,7 +308,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
   }
 
   return (
-    <div className="pt-4 pb-20 md:pb-8 px-4 max-w-2xl mx-auto">
+    <div className="page">
       {syncNote}
       {!isNew && (
         <div className="mb-4">

@@ -8,6 +8,10 @@ import { getUserPublicKey } from '../utils/profileUtils';
 import { loadMetadata } from '../utils/metadataLoader';
 import { showCustomToast } from './CustomToast';
 import Loading from './Loading';
+import { Avatar, PageHeader } from './ui';
+import { markMessagesViewed } from '../utils/alerts';
+import { shortNpub, timeAgo } from '../utils/format';
+import { PaperAirplaneIcon } from '@heroicons/react/24/solid';
 
 interface ConversationProps {
   keyValue: string;
@@ -27,6 +31,9 @@ interface UserMetadata {
   name?: string;
 }
 
+/** Messages asked for at a time, in each direction */
+const PAGE_SIZE = 20;
+
 const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists }) => {
   const { id } = useParams<{ id: string }>();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -37,6 +44,8 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [userMetadata, setUserMetadata] = useState<Record<string, UserMetadata>>({});
   const [hasOlderMessages, setHasOlderMessages] = useState(true);
+  const [sending, setSending] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [modalImage, setModalImage] = useState<string | null>(null);
   const isPoolReady = useRelaysReady(pool);
@@ -50,7 +59,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
 
   const fetchMessages = async (until: number) => {
     if (!pool || !id || !userPubkey) return;
-    let gotAnyMessages = false;
+    const received = new Set<string>();
     const sub = pool.subscribeMany(
       RELAYS,
       [
@@ -59,19 +68,19 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           authors: [userPubkey],
           '#p': [id],
           until,
-          limit: 10,
+          limit: PAGE_SIZE,
         },
         {
           kinds: [4],
           authors: [id],
           '#p': [userPubkey],
           until,
-          limit: 10,
+          limit: PAGE_SIZE,
         }
       ],
       {
         async onevent(event: Event) {
-          gotAnyMessages = true;
+          received.add(event.id);
           let decryptedContent: string;
           try {
             decryptedContent = await decryptMessage(id, event.content, nostrExists, keyValue);
@@ -91,11 +100,6 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
             if (prevMessages.some(m => m.id === newMessage.id)) return prevMessages;
             const updatedMessages = [...prevMessages, newMessage]
               .sort((a, b) => b.created_at - a.created_at);
-            if (updatedMessages.length > 0) {
-              setHasOlderMessages(true);
-              // Store the timestamp of the latest message
-              localStorage.setItem(`lastViewedMessage_${userPubkey}`, String(Math.max(...updatedMessages.map(m => m.created_at))));
-            }
             return updatedMessages;
           });
 
@@ -103,9 +107,8 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           
         },
         oneose() {
-          if (!gotAnyMessages) {
-            setHasOlderMessages(false);
-          }
+          // Fewer than a relay was asked for means that's all of them
+          setHasOlderMessages(received.size >= PAGE_SIZE);
           setLoading(false);
           setLoadingOlderMessages(false);
           sub.close();
@@ -154,8 +157,6 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           setMessages(prevMessages => {
             if (prevMessages.some(m => m.id === newMessage.id)) return prevMessages;
             const updatedMessages = [newMessage, ...prevMessages];
-            // Store the timestamp of the latest message
-            localStorage.setItem(`lastViewedMessage_${userPubkey}`, String(Math.max(...updatedMessages.map(m => m.created_at))));
             return updatedMessages;
           });
         },
@@ -169,12 +170,17 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
   }, [pool, isPoolReady, id, userPubkey, nostrExists, keyValue]);
 
   useEffect(() => {
+    if (userPubkey && messages.length > 0) markMessagesViewed(userPubkey);
+  }, [userPubkey, messages.length]);
+
+  useEffect(() => {
     if (!pool || !id || !userPubkey) return;
     loadMetadata(pool, [userPubkey, id]).then(setUserMetadata);
   }, [pool, id, userPubkey]);
 
   const handleSendMessage = async () => {
-    if (!pool || !id || !userPubkey || !newMessage.trim()) return;
+    if (!pool || !id || !userPubkey || !newMessage.trim() || sending) return;
+    setSending(true);
 
     let signedEvent: Event;
     try {
@@ -189,6 +195,8 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
       console.error('Error sending message:', error);
       showCustomToast('Failed to send message. Please try again.', 'error');
       return;
+    } finally {
+      setSending(false);
     }
 
     // Add the new message to the messages state
@@ -200,12 +208,12 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     };
 
     setMessages(prevMessages => {
+      if (prevMessages.some(m => m.id === newMessageObj.id)) return prevMessages;
       const updatedMessages = [newMessageObj, ...prevMessages];
-      // Store the timestamp of the latest message
-      localStorage.setItem(`lastViewedMessage_${userPubkey}`, String(Math.max(...updatedMessages.map(m => m.created_at))));
       return updatedMessages;
     });
     setNewMessage('');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
   const handleLoadOlderMessages = () => {
@@ -252,7 +260,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
   
     return (
       <>
-        <p>{processedContent}</p>
+        <div>{processedContent}</div>
         {youtubeVideoId && (
           <div className="mt-2">
             <iframe
@@ -269,66 +277,81 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     );
   };
 
-  if (loading) return <div className="h-screen"><Loading vCentered={false} /></div>;
+  const inOrder = [...messages].reverse();
+  const newestId = messages[0]?.id;
 
-  const conversationPartner = id && userMetadata[id]?.name || id?.slice(0, 8) || 'Unknown';
+  // Follows the conversation, but stays put when older messages load above
+  useEffect(() => {
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [newestId, loading]);
+
+  const partner = id ? userMetadata[id] : undefined;
+  const partnerName = partner?.name || (id && /^[0-9a-f]{64}$/.test(id) ? shortNpub(id) : 'Unknown');
 
   return (
-    <div className="container mx-auto px-4 pt-4 pb-20 md:pb-8">
-      <h1 className="text-2xl font-bold mb-4 pb-4">Conversation with {conversationPartner}</h1>
-      <div className="flex mb-4 pb-[64px]">
+    // The full height of the screen, less the bar at the bottom on phones
+    <div className="flex flex-col h-[calc(100dvh-4rem)] md:h-screen pt-4 pb-2 md:pb-4">
+      <PageHeader title={partnerName} back>
+        <Link to={`/profile/${id}`} aria-label={`${partnerName}'s profile`}>
+          <Avatar src={partner?.picture} name={partner?.name} />
+        </Link>
+      </PageHeader>
+      <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1.5 pr-1">
+        {loading ? <Loading vCentered={false} /> : (
+          <>
+            {messages.length === 0 ? (
+              <p className="m-auto text-sm text-gray-500">No messages yet. Say hello!</p>
+            ) : hasOlderMessages && (
+              <button type="button" onClick={handleLoadOlderMessages} disabled={loadingOlderMessages} className="btn-ghost self-center text-xs px-3 py-1.5 mb-2">
+                {loadingOlderMessages ? 'Loading...' : 'Load older messages'}
+              </button>
+            )}
+            {/* Keeps a short conversation at the bottom */}
+            <div className="mt-auto" />
+            {inOrder.map((message, index) => {
+              const own = message.pubkey === userPubkey;
+              const next = inOrder[index + 1];
+              // One time for a run of messages sent close together
+              const endsRun = !next || next.pubkey !== message.pubkey || next.created_at - message.created_at > 5 * 60;
+              return (
+                <div key={message.id} className={`flex flex-col max-w-[80%] ${own ? 'self-end items-end' : 'self-start items-start'} ${endsRun ? 'mb-2' : ''}`}>
+                  <div className={`px-3.5 py-2 rounded-xl text-[15px] leading-relaxed break-words whitespace-pre-wrap max-w-full ${own ? 'bg-violet-600 text-white [&_a]:text-white [&_a]:underline' : 'bg-[var(--color-bg-input)] text-gray-100'}`}>
+                    {renderMessageContent(message.content)}
+                  </div>
+                  {endsRun && (
+                    <time className="text-xs text-gray-500 mt-1 px-1" title={new Date(message.created_at * 1000).toLocaleString()}>{timeAgo(message.created_at)}</time>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+      <form className="flex items-end gap-2 pt-3" onSubmit={event => { event.preventDefault(); handleSendMessage(); }}>
         <textarea
           ref={textareaRef}
           value={newMessage}
           onChange={handleTextareaChange}
-          className="input-field flex-grow rounded-r-none resize-none overflow-hidden"
-          placeholder="Type your message..."
+          onKeyDown={event => {
+            // Enter also confirms a word in some keyboards, such as Japanese ones
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              handleSendMessage();
+            }
+          }}
+          className="input-field resize-none max-h-40"
+          placeholder="Message"
+          aria-label="Message"
           rows={1}
-          style={{ minHeight: '40px' }}
         />
-        <button
-          onClick={handleSendMessage}
-          className="btn-primary rounded-l-none"
-        >
-          Send
+        <button type="submit" disabled={sending || !newMessage.trim()} aria-label="Send" title="Send" className="btn-primary !p-2.5 disabled:opacity-50">
+          <PaperAirplaneIcon className="h-5 w-5" />
         </button>
-      </div>
-      <div className="space-y-[16px] mb-[16px]">
-        {messages.map((message) => (
-          <div
-            key={message.id}
-            className={`p-[16px] rounded-xl flex ${
-              message.pubkey === userPubkey
-                ? 'bg-violet-600/20 border border-violet-500/30 ml-auto text-white'
-                : 'card text-white'
-            } max-w-[70%]`}
-          >
-            <Link to={`/profile/${message.pubkey}`}>
-              <img
-                src={userMetadata[message.pubkey]?.picture || '/ostrich.png'}
-                alt={userMetadata[message.pubkey]?.name || 'User'}
-                className="w-[32px] h-[32px] rounded-full object-cover mr-[32px]"
-              />
-            </Link>
-            <div className="pl-8">
-              {renderMessageContent(message.content)}
-              <span className="text-xs text-gray-500">
-                {new Date(message.created_at * 1000).toLocaleString()}
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-      <button
-        onClick={handleLoadOlderMessages}
-        className="w-full btn-secondary py-2"
-        disabled={loadingOlderMessages || !hasOlderMessages}
-      >
-        {loadingOlderMessages ? 'Loading...' : hasOlderMessages ? 'Load Older Messages' : 'No Older Messages'}
-      </button>
+      </form>
       {modalImage && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" onClick={() => setModalImage(null)}>
-          <img src={modalImage} alt="Enlarged view" className="max-w-[90%] max-h-[90%] object-contain" />
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50" onClick={() => setModalImage(null)}>
+          <img src={modalImage} alt="" className="max-w-[90%] max-h-[90%] object-contain" />
         </div>
       )}
     </div>

@@ -219,7 +219,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const image = metadata[post.pubkey]?.picture || 'https://ghostcopywrite.com/ostrich.png';
 
   return (
-    <div className="space-y-4 pt-4 pb-20 md:pb-8">
+    <div className="space-y-4 page">
         <Helmet>
           <meta name="description" content={description} />
           <meta property="og:title" content={title} />

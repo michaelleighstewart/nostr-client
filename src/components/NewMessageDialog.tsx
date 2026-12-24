@@ -4,7 +4,7 @@ import { encryptMessage } from '../utils/messageUtils';
 import { publishEvent, signEvent, toPubkey } from '../utils/relayPool';
 import { loadMetadata } from '../utils/metadataLoader';
 import { showCustomToast } from './CustomToast';
-import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/solid';
+import { Avatar, Dialog } from './ui';
 
 interface NewMessageDialogProps {
   isOpen: boolean;
@@ -75,7 +75,7 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
         content: encryptedContent,
       }, nostrExists, keyValue));
 
-      showCustomToast("Message sent successfully!", "success");
+      showCustomToast("Message sent", "success");
       onClose();
       setRecipientNpub('');
       setMessageContent('');
@@ -91,79 +91,40 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto"
-      onClick={onClose}
-    >
-      <div
-        className="card w-96 max-w-full p-5 shadow-lg"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mt-3 text-center">
-          <ChatBubbleLeftRightIcon className="mx-auto h-[64px] w-[64px] text-violet-600" />
-          <div className="mt-2 px-7 py-3">
-            {initialRecipientNpub ? (
-              recipientInfo && (
-                <div className="mt-2 flex items-center justify-center pb-[32px]">
-                  {recipientInfo.picture && (
-                    <img
-                      src={recipientInfo.picture}
-                      alt={recipientInfo.name || "Recipient"}
-                      className="w-[64px] h-[64px] rounded-full object-cover mr-2"
-                    />
-                  )}
-                  <span className="text-white">{recipientInfo.name || "Unknown"}</span>
-                </div>
-              )
-            ) : (
-              <>
-                <input
-                  type="text"
-                  value={recipientNpub}
-                  onChange={handleRecipientChange}
-                  placeholder="Recipient's npub"
-                  className="input-field mt-1"
-                />
-                {recipientInfo && (
-                  <div className="mt-2 flex items-center">
-                    {recipientInfo.picture && (
-                      <img
-                        src={recipientInfo.picture}
-                        alt={recipientInfo.name || "Recipient"}
-                        className="w-8 h-8 rounded-full object-cover mr-2"
-                      />
-                    )}
-                    <span className="text-white">{recipientInfo.name || "Unknown"}</span>
-                  </div>
-                )}
-              </>
-            )}
-            <textarea
-              value={messageContent}
-              onChange={(e) => setMessageContent(e.target.value)}
-              placeholder="Message content"
-              className="input-field mt-1"
-              rows={4}
-            />
+    <Dialog title="New message" onClose={onClose}>
+      <form onSubmit={event => { event.preventDefault(); handleSendMessage(); }}>
+        {!initialRecipientNpub && (
+          <input
+            value={recipientNpub}
+            onChange={handleRecipientChange}
+            placeholder="Who to? Paste their npub"
+            aria-label="Recipient's npub"
+            className="input-field mb-3"
+            autoFocus
+          />
+        )}
+        {recipientInfo && (
+          <div className="flex items-center gap-3 mb-3">
+            <Avatar src={recipientInfo.picture} name={recipientInfo.name} />
+            <span className="text-sm font-semibold text-white truncate">{recipientInfo.name || 'Unknown'}</span>
           </div>
-          <div className="items-center px-4 py-3 space-y-3">
-            <button
-              onClick={handleSendMessage}
-              disabled={isSending}
-              className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isSending ? 'Sending...' : 'Send'}
-            </button>
-            <button
-              onClick={onClose}
-              className="btn-secondary w-full"
-            >
-              Cancel
-            </button>
-          </div>
+        )}
+        <textarea
+          value={messageContent}
+          onChange={(e) => setMessageContent(e.target.value)}
+          placeholder="Message"
+          aria-label="Message"
+          className="input-field resize-none"
+          rows={4}
+        />
+        <div className="flex justify-end gap-2 mt-4">
+          <button type="button" onClick={onClose} className="btn-ghost text-sm px-4 py-2">Cancel</button>
+          <button type="submit" disabled={isSending || !recipientNpub.trim() || !messageContent.trim()} className="btn-primary text-sm disabled:opacity-50">
+            {isSending ? 'Sending...' : 'Send'}
+          </button>
         </div>
-      </div>
-    </div>
+      </form>
+    </Dialog>
   );
 };
 

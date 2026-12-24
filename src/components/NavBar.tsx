@@ -1,317 +1,189 @@
-import { useRelaysReady } from '../utils/relayPool';
-import { Link, useLocation } from "react-router-dom";
-import { useState, useEffect } from "react";
-import * as React from 'react';
-import { HomeIcon, UserIcon, PencilSquareIcon, KeyIcon, UserGroupIcon, MagnifyingGlassIcon, ArrowRightOnRectangleIcon, 
-  WrenchIcon, BellIcon, EnvelopeIcon, ShareIcon } from '@heroicons/react/24/outline';
-import { validatePrivateKey, bech32Decoder } from '../utils/helperFunctions';
-import { getPublicKey, SimplePool } from 'nostr-tools';
-import { RELAYS } from "../utils/constants";
-import { showNewest } from "../utils/feed";
+import {
+  ArrowRightOnRectangleIcon, BellIcon, EllipsisHorizontalIcon, EnvelopeIcon, HomeIcon, KeyIcon, MagnifyingGlassIcon,
+  ShareIcon, UserGroupIcon, UserIcon, AdjustmentsHorizontalIcon
+} from '@heroicons/react/24/outline';
+import { SimplePool } from 'nostr-tools';
+import { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { useUnread } from '../utils/alerts';
+import { showNewest } from '../utils/feed';
+import { validatePrivateKey } from '../utils/helperFunctions';
+import { Metadata } from '../utils/interfaces';
+import { loadMetadata } from '../utils/metadataLoader';
+import { useViewer } from '../utils/noteStats';
+import { Avatar, Dialog } from './ui';
 
 interface NavBarProps {
   keyValue: string;
   setKey: (val: string) => void;
-  nostrExists: boolean | null;
   pool: SimplePool | null;
-  isLoggedIn: boolean;
+  /** Null until it's known whether there's a browser extension */
+  isLoggedIn: boolean | null;
 }
 
-const NavBar: React.FC<NavBarProps> = ({ keyValue, setKey, nostrExists, pool, isLoggedIn }) => {
-  const [isValidKey, setIsValidKey] = useState<boolean>(false);
-  const [publicKey, setPublicKey] = useState<string>('');
-  const location = useLocation();
-  const [newNotifications, setNewNotifications] = useState<boolean>(false);
-  const [newMessages, setNewMessages] = useState<boolean>(false);
-  const isPoolReady = useRelaysReady(pool);
-  const [showKeyInput, setShowKeyInput] = useState(false);
-  const [draftKey, setDraftKey] = useState('');
-  const draftInvalid = draftKey.length >= 63 && !validatePrivateKey(draftKey);
+interface Item {
+  path: string;
+  icon: typeof HomeIcon;
+  label: string;
+  badge?: boolean;
+}
 
-  const handleKeyInput = (value: string) => {
-    const trimmed = value.trim();
-    if (validatePrivateKey(trimmed)) {
-      setDraftKey('');
-      setShowKeyInput(false);
-      setKey(trimmed);
-    } else {
-      setDraftKey(trimmed);
-    }
-  };
+export default function NavBar({ keyValue, setKey, pool, isLoggedIn }: NavBarProps) {
+  const { pathname } = useLocation();
+  const viewer = useViewer();
+  const unread = useUnread(pool, viewer);
+  const [profile, setProfile] = useState<Metadata>();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // An extension decides who is signed in, so there is only something to sign out of with a key
+  const canSignOut = validatePrivateKey(keyValue);
 
   useEffect(() => {
-    const isValid = validatePrivateKey(keyValue);
-    setIsValidKey(isValid);
+    setProfile(undefined);
+    if (!pool || !viewer) return;
+    let cancelled = false;
+    loadMetadata(pool, [viewer]).then(loaded => { if (!cancelled) setProfile(loaded[viewer]); });
+    return () => { cancelled = true; };
+    // Looked up again after a change of page, as the user may have edited their profile
+  }, [pool, viewer, pathname === '/profile']); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (isValid) {
-      try {
-        const skDecoded = bech32Decoder('nsec', keyValue);
-        const pubKey = getPublicKey(skDecoded);
-        setPublicKey(pubKey);
-      } catch (error) {
-        console.error("Error generating public key:", error);
-      }
-    }
-  }, [keyValue]);
+  useEffect(() => setMoreOpen(false), [pathname]);
 
-
-  useEffect(() => {
-    if (pool && publicKey && isPoolReady) {
-      const notificationSub = pool.subscribeMany(RELAYS, [
-        {
-          kinds: [1, 7],
-          '#p': [publicKey],
-          since: Math.floor(Date.now() / 1000) - 24 * 60 * 60
-        }
-      ],
-      {
-        onevent() {
-          setNewNotifications(true);
-        },
-        oneose() {
-          notificationSub.close();
-        }
-      });
-
-      const lastViewedMessageTimestamp = localStorage.getItem(`lastViewedMessage_${publicKey}`);
-      const since = lastViewedMessageTimestamp 
-        ? parseInt(lastViewedMessageTimestamp)
-        : Math.floor(Date.now() / 1000) - 24 * 60 * 60;
-
-      const messageSub = pool.subscribeMany(RELAYS, [
-        {
-          kinds: [4],
-          '#p': [publicKey],
-          since
-        }
-      ],
-      {
-        onevent(event) {
-          if (event.created_at > since) {
-            setNewMessages(true);
-          }
-        },
-        oneose() {
-          messageSub.close();
-        }
-      });
-
-      return () => {
-        notificationSub.close();
-        messageSub.close();
-      };
-    }
-  }, [pool, isPoolReady, publicKey]);
-
-  const isActive = (path: string) => {
-    return location.pathname === path;
-  };
-
-  const isDisabled = !nostrExists && !keyValue;
-
-  const handleLogout = () => {
+  const signOut = () => {
     localStorage.removeItem('privateKey');
-    localStorage.removeItem(`lastViewedMessage_${publicKey}`);
+    setConfirming(false);
     setKey('');
-    setPublicKey('');
   };
 
-  const navItems = [
-    { path: '/', icon: HomeIcon, label: 'Home', alwaysEnabled: true },
-    { path: '/profile', icon: UserIcon, label: 'Profile' },
+  const main: Item[] = [
+    { path: '/', icon: HomeIcon, label: 'Home' },
     { path: '/search', icon: MagnifyingGlassIcon, label: 'Search' },
-    { path: '/notifications', icon: BellIcon, label: 'Alerts', badge: newNotifications },
-    { path: '/messages', icon: EnvelopeIcon, label: 'Messages', badge: newMessages },
+    ...(isLoggedIn ? [
+      { path: '/notifications', icon: BellIcon, label: 'Alerts', badge: unread.alerts },
+      { path: '/messages', icon: EnvelopeIcon, label: 'Messages', badge: unread.messages }
+    ] : [])
   ];
-
-  const secondaryNavItems = [
-    { path: '/byo-algorithm', icon: WrenchIcon, label: 'Algorithm' },
-    { path: '/social-graph', icon: ShareIcon, label: 'Graph' },
+  const more: Item[] = isLoggedIn ? [
+    { path: '/profile', icon: UserIcon, label: 'Profile' },
     { path: '/people-to-follow', icon: UserGroupIcon, label: 'Discover' },
-    { path: '/edit-profile', icon: PencilSquareIcon, label: 'Edit profile' },
-    { path: '/generate-key', icon: KeyIcon, label: 'Keys', alwaysEnabled: true },
-  ];
+    { path: '/byo-algorithm', icon: AdjustmentsHorizontalIcon, label: 'Algorithms' },
+    { path: '/social-graph', icon: ShareIcon, label: 'Graph' },
+    { path: '/generate-key', icon: KeyIcon, label: 'Keys' }
+  ] : [];
 
-  const NavLink = ({ item }: { item: typeof navItems[0] }) => {
-    const enabled = item.alwaysEnabled || !isDisabled;
-    const active = isActive(item.path);
-    return (
-      <Link
-        to={item.path}
-        onClick={item.path === '/' && location.pathname === '/' ? showNewest : undefined}
-        title={item.label}
-        className={`
-          relative flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 whitespace-nowrap flex-shrink-0
-          ${active ? 'text-violet-400 bg-violet-500/10' : 'text-gray-400 hover:text-white hover:bg-white/5'}
-          ${!enabled ? 'pointer-events-none opacity-40' : ''}
-        `}
-      >
-        <item.icon className="h-5 w-5 flex-shrink-0" />
-        <span className="hidden xl:inline">{item.label}</span>
-        {'badge' in item && item.badge && (
-          <span className="absolute top-1 right-1 h-2 w-2 bg-red-500 rounded-full" />
-        )}
-      </Link>
-    );
-  };
+  const badge = <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 bg-violet-500 rounded-full ring-2 ring-[var(--color-bg-primary)]"><span className="sr-only">New</span></span>;
+  const linkProps = (path: string) => ({
+    to: path,
+    onClick: path === '/' && pathname === '/' ? showNewest : undefined,
+    'aria-current': pathname === path ? 'page' as const : undefined
+  });
+
+  const sideLink = ({ path, icon: Icon, label, badge: hasBadge }: Item) => (
+    <Link
+      key={path}
+      {...linkProps(path)}
+      title={label}
+      className={`flex items-center justify-center lg:justify-start gap-4 p-3 rounded-lg text-[15px] transition-colors
+        ${pathname === path ? 'text-white font-semibold bg-white/[0.07]' : 'text-gray-400 font-medium hover:text-white hover:bg-white/5'}`}
+    >
+      <span className="relative flex-shrink-0"><Icon className="h-6 w-6" strokeWidth={pathname === path ? 2.2 : 1.5} />{hasBadge && badge}</span>
+      <span className="hidden lg:inline">{label}</span>
+    </Link>
+  );
+
+  const bottomItem = (active: boolean) =>
+    `flex flex-col items-center gap-0.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors ${active ? 'text-violet-400' : 'text-gray-400'}`;
 
   return (
     <>
-      {/* Desktop nav - top bar */}
-      <nav className="hidden md:block sticky top-0 z-40 backdrop-blur-md bg-[#1a1a2e]/80 border-b border-[var(--color-border)]">
-        <div className="max-w-7xl mx-auto px-4">
-          <div className="flex items-center justify-center h-14 gap-1">
-            {navItems.map(item => (
-              <NavLink key={item.path} item={item} />
-            ))}
-            <div className="w-px h-6 bg-gray-700 mx-1 flex-shrink-0" />
-            {secondaryNavItems.map(item => (
-              <NavLink key={item.path} item={item} />
-            ))}
-            {isLoggedIn && (
-              <>
-                <div className="w-px h-6 bg-gray-700 mx-1 flex-shrink-0" />
-                <button
-                  onClick={handleLogout}
-                  className="btn-ghost flex items-center gap-2 px-3 py-2 text-sm text-gray-400 hover:text-red-400 whitespace-nowrap flex-shrink-0"
-                  title="Sign out"
-                >
-                  <ArrowRightOnRectangleIcon className="h-5 w-5" />
-                  <span className="hidden xl:inline">Sign out</span>
-                </button>
-              </>
-            )}
-            {!isLoggedIn && !nostrExists && (
-              showKeyInput ? (
-                <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
-                  <input 
-                    value={draftKey}
-                    type="password" 
-                    className={`input-field w-40 xl:w-56 text-xs ${draftInvalid ? 'border-red-500' : ''}`}
-                    placeholder="nsec..."
-                    onChange={(e) => handleKeyInput(e.target.value)} 
-                  />
-                  <button
-                    onClick={() => setShowKeyInput(false)}
-                    className="btn-ghost p-2 text-gray-400 text-xs whitespace-nowrap"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setShowKeyInput(true)}
-                  className="btn-primary text-sm py-1.5 px-3 flex-shrink-0 ml-auto"
-                >
-                  Sign in
-                </button>
-              )
-            )}
-          </div>
-        </div>
-      </nav>
-
-      {/* Mobile nav - bottom bar */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#1a1a2e]/95 backdrop-blur-md border-t border-[var(--color-border)] safe-area-bottom">
-        <div className="flex items-center justify-around px-2 py-1">
-          {navItems.map(item => {
-            const active = isActive(item.path);
-            const enabled = item.alwaysEnabled || !isDisabled;
-            return (
-              <Link
-                key={item.path}
-                to={item.path}
-                onClick={item.path === '/' && location.pathname === '/' ? showNewest : undefined}
-                className={`
-                  relative flex flex-col items-center gap-0.5 py-1.5 px-2 rounded-lg text-xs transition-colors
-                  ${active ? 'text-violet-400' : 'text-gray-500'}
-                  ${!enabled ? 'pointer-events-none opacity-40' : ''}
-                `}
-              >
-                <item.icon className="h-5 w-5" />
-                <span>{item.label}</span>
-                {'badge' in item && item.badge && (
-                  <span className="absolute top-0.5 right-0 h-2 w-2 bg-red-500 rounded-full" />
-                )}
+      {/* Side bar: icons on medium screens, labelled on large ones */}
+      <nav aria-label="Main" className="hidden md:flex flex-col sticky top-0 h-screen w-[4.5rem] lg:w-60 flex-shrink-0 py-4 px-3 overflow-y-auto border-r border-white/5">
+        <Link {...linkProps('/')} aria-label="Ghostcopywrite home" className="flex items-center justify-center lg:justify-start gap-2 px-2 mb-4 text-white hover:text-white">
+          <img src="/ostrich.png" alt="" className="h-10 w-10 object-contain" />
+          <span className="hidden lg:inline text-lg font-bold">Ghostcopywrite</span>
+        </Link>
+        <div className="space-y-1">{main.map(sideLink)}{more.map(sideLink)}</div>
+        <div className="mt-auto pt-4">
+          {isLoggedIn === false && (
+            <Link to="/generate-key" title="Sign in" className="btn-primary flex items-center justify-center gap-2 text-sm hover:text-white">
+              <KeyIcon className="h-5 w-5 lg:hidden" />
+              <span className="hidden lg:inline">Join or sign in</span>
+            </Link>
+          )}
+          {isLoggedIn && viewer && (
+            <div className="flex flex-col lg:flex-row items-center gap-2">
+              <Link to="/profile" title="Your profile" className="flex items-center gap-3 min-w-0 flex-1 p-1 text-white hover:text-white">
+                <Avatar src={profile?.picture} name={profile?.name} />
+                <span className="hidden lg:block text-sm font-semibold truncate">{profile?.name || 'You'}</span>
               </Link>
-            );
-          })}
-          <button
-            onClick={() => setShowKeyInput(prev => !prev)}
-            className={`flex flex-col items-center gap-0.5 py-1.5 px-2 text-xs ${showKeyInput ? 'text-violet-400' : 'text-gray-500'}`}
-          >
-            {isValidKey ? (
-              <>
-                <ArrowRightOnRectangleIcon className="h-5 w-5" />
-                <span>More</span>
-              </>
-            ) : (
-              <>
-                <KeyIcon className="h-5 w-5" />
-                <span>Sign in</span>
-              </>
-            )}
-          </button>
-        </div>
-      </nav>
-
-      {/* Mobile key input overlay */}
-      {showKeyInput && (
-        <div className="md:hidden fixed bottom-16 left-0 right-0 z-30 p-4 bg-[var(--color-bg-secondary)] border-t border-[var(--color-border)]">
-          {isValidKey ? (
-            <div className="flex flex-col gap-2">
-              <div className="grid grid-cols-3 gap-2">
-                {secondaryNavItems.map(item => {
-                  const enabled = item.alwaysEnabled || !isDisabled;
-                  return (
-                    <Link
-                      key={item.path}
-                      to={item.path}
-                      onClick={() => setShowKeyInput(false)}
-                      className={`flex flex-col items-center gap-1 py-3 px-2 rounded-lg text-xs transition-colors
-                        ${isActive(item.path) ? 'text-violet-400 bg-violet-500/10' : 'text-gray-400 hover:bg-white/5'}
-                        ${!enabled ? 'pointer-events-none opacity-40' : ''}
-                      `}
-                    >
-                      <item.icon className="h-5 w-5" />
-                      <span>{item.label}</span>
-                    </Link>
-                  );
-                })}
-              </div>
-              <button
-                onClick={() => { handleLogout(); setShowKeyInput(false); }}
-                className="flex items-center justify-center gap-2 py-2.5 text-sm text-red-400 hover:bg-red-500/10 rounded-lg"
-              >
-                <ArrowRightOnRectangleIcon className="h-5 w-5" />
-                Sign out
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <input 
-                value={draftKey}
-                type="password" 
-                className="input-field text-sm"
-                placeholder={nostrExists ? "Key detected" : "Enter your nsec key..."}
-                disabled={!!nostrExists}
-                onChange={(e) => handleKeyInput(e.target.value)} 
-              />
-              {draftInvalid && <p className="text-xs text-red-400">That isn't a valid nsec key.</p>}
-              <div className="flex gap-2">
-                <Link to="/generate-key" className="btn-secondary text-center flex-1 text-sm" onClick={() => setShowKeyInput(false)}>
-                  Create Key
-                </Link>
-                <button onClick={() => setShowKeyInput(false)} className="btn-ghost px-4 text-sm text-gray-400">
-                  Cancel
+              {canSignOut && (
+                <button type="button" onClick={() => setConfirming(true)} title="Sign out" aria-label="Sign out" className="btn-ghost p-2 hover:!text-red-400">
+                  <ArrowRightOnRectangleIcon className="h-5 w-5" />
                 </button>
-              </div>
+              )}
             </div>
           )}
         </div>
+      </nav>
+
+      {/* Bottom bar on phones */}
+      <nav aria-label="Main" className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#1a1a2e]/95 backdrop-blur-md border-t border-white/10" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <div className="flex items-center justify-around px-2 py-1">
+          {main.map(({ path, icon: Icon, label, badge: hasBadge }) => (
+            <Link key={path} {...linkProps(path)} className={bottomItem(pathname === path && !moreOpen)}>
+              <span className="relative"><Icon className="h-6 w-6" />{hasBadge && badge}</span>
+              <span>{label}</span>
+            </Link>
+          ))}
+          {isLoggedIn ? (
+            <button type="button" onClick={() => setMoreOpen(!moreOpen)} aria-expanded={moreOpen}
+              className={bottomItem(moreOpen || more.some(({ path }) => path === pathname))}>
+              <EllipsisHorizontalIcon className="h-6 w-6" />
+              <span>More</span>
+            </button>
+          ) : isLoggedIn === false && (
+            <Link to="/generate-key" className={bottomItem(pathname === '/generate-key')}>
+              <KeyIcon className="h-6 w-6" />
+              <span>Sign in</span>
+            </Link>
+          )}
+        </div>
+      </nav>
+
+      {moreOpen && (
+        <div className="md:hidden fixed inset-0 z-30 bg-black/50" onClick={() => setMoreOpen(false)}>
+          <div className="absolute bottom-0 inset-x-0 p-4 pb-24 rounded-t-xl bg-[var(--color-bg-card)] border-t border-white/10" onClick={event => event.stopPropagation()}>
+            <div className="grid grid-cols-3 gap-2">
+              {more.map(({ path, icon: Icon, label }) => (
+                <Link key={path} to={path} onClick={() => setMoreOpen(false)}
+                  className={`flex flex-col items-center gap-1.5 py-4 rounded-lg text-sm ${pathname === path ? 'text-violet-400 bg-violet-500/10' : 'text-gray-300 bg-white/[0.04]'}`}>
+                  <Icon className="h-6 w-6" />
+                  {label}
+                </Link>
+              ))}
+              {canSignOut && (
+                <button type="button" onClick={() => { setMoreOpen(false); setConfirming(true); }}
+                  className="flex flex-col items-center gap-1.5 py-4 rounded-lg text-sm font-medium text-red-400 bg-white/[0.04]">
+                  <ArrowRightOnRectangleIcon className="h-6 w-6" />
+                  Sign out
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirming && (
+        <Dialog title="Have you saved your private key?" onClose={() => setConfirming(false)}>
+          <p className="text-sm text-gray-300 leading-relaxed mb-5">
+            Your private key is the only way back into this account, and signing out removes it from this browser. Nobody can recover it for you.
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn-danger text-sm" onClick={signOut}>Sign out</button>
+            <Link to="/generate-key" className="btn-primary text-sm hover:text-white" onClick={() => setConfirming(false)}>Show my key</Link>
+          </div>
+        </Dialog>
       )}
     </>
   );
-};
-
-export default NavBar;
+}

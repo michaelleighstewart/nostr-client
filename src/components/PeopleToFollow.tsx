@@ -1,398 +1,99 @@
-import { fetchLatest, useRelaysReady } from '../utils/relayPool';
-import { useEffect, useState, useRef } from "react";
-import { SimplePool, nip19 } from "nostr-tools";
-import { RELAYS } from "../utils/constants";
-import Loading from "./Loading";
-import { Link, useLocation } from "react-router-dom";
-import { UserCircleIcon, UserPlusIcon, UserMinusIcon } from '@heroicons/react/24/solid';
-import Ostrich from "./Ostrich";
-import { loadMetadata } from '../utils/metadataLoader';
-import { getFollowedPubkeys, getUserPublicKey } from "../utils/profileUtils";
-import { handleFollowUnfollow } from "../utils/followUtils";
+import { SimplePool } from 'nostr-tools';
+import { FormEvent, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { isMachineData } from '../utils/noteUtils';
+import { getPublicFeedAuthors } from '../utils/publicFeed';
+import { queryFast } from '../utils/relayPool';
+import { Follows, useFollows } from '../utils/useFollows';
+import PeopleList from './PeopleList';
+import { EmptyState, PageHeader, RowPlaceholders } from './ui';
 
 interface PeopleToFollowProps {
-    keyValue: string;
-    pool: SimplePool | null;
-    nostrExists: boolean | null;
+  keyValue: string;
+  pool: SimplePool | null;
+  nostrExists: boolean | null;
 }
 
-interface Person {
-    name: string;
-    npub: string;
-    loadingFollowing: boolean;
-    picture?: string;
-    content?: string;
+const TOPICS = ['bitcoin', 'nostr', 'art', 'photography', 'music', 'food', 'travel'];
+const POSTS_PER_TOPIC = 60;
+
+export default function PeopleToFollow({ keyValue, pool, nostrExists }: PeopleToFollowProps) {
+  const [params, setParams] = useSearchParams();
+  const topic = params.get('hashtag') ?? '';
+  const [text, setText] = useState('');
+  const follows = useFollows(pool, nostrExists, keyValue);
+
+  const choose = (event: FormEvent) => {
+    event.preventDefault();
+    const chosen = text.trim().replace(/^#/, '').toLowerCase();
+    if (chosen) setParams({ hashtag: chosen });
+    setText('');
+  };
+
+  return (
+    <div className="page">
+      <PageHeader title="Discover" />
+      <div className="flex flex-wrap gap-2 mb-3">
+        {['', ...new Set([...TOPICS, ...(topic ? [topic] : [])])].map(name => (
+          <button
+            key={name}
+            type="button"
+            onClick={() => setParams(name ? { hashtag: name } : {})}
+            aria-pressed={topic === name}
+            className={`tab ${topic === name ? 'tab-active' : ''}`}
+          >
+            {name ? `#${name}` : 'Suggested'}
+          </button>
+        ))}
+      </div>
+      <form onSubmit={choose} className="flex gap-2 mb-4">
+        <input
+          value={text}
+          onChange={event => setText(event.target.value)}
+          placeholder="Another topic"
+          aria-label="Another topic"
+          className="input-field"
+        />
+        <button type="submit" className="btn-secondary text-sm">Find</button>
+      </form>
+      {pool && <Suggestions key={topic} topic={topic} pool={pool} follows={follows} />}
+    </div>
+  );
 }
 
-interface Metadata {
-    name: string;
-    picture?: string;
+/** Active people in the public feed, or those posting about a topic. */
+function Suggestions({ topic, pool, follows }: { topic: string; pool: SimplePool; follows: Follows }) {
+  const [people, setPeople] = useState<string[] | null>(null);
+  const [samples, setSamples] = useState<Map<string, string>>();
+  // Who was followed at the start, so people don't vanish from the list when followed from it
+  const [alreadyFollowed, setAlreadyFollowed] = useState<Set<string> | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      if (!topic) {
+        const authors = await getPublicFeedAuthors(pool);
+        if (!cancelled) setPeople(authors);
+        return;
+      }
+      const posts = (await queryFast(pool, { kinds: [1], '#t': [topic], limit: POSTS_PER_TOPIC }))
+        .filter(post => !isMachineData(post.content))
+        .sort((a, b) => b.created_at - a.created_at);
+      if (cancelled) return;
+      setSamples(new Map(posts.map((post): [string, string] => [post.pubkey, post.content]).reverse()));
+      setPeople([...new Set(posts.map(post => post.pubkey))]);
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [topic, pool]);
+
+  useEffect(() => {
+    if (follows.list) setAlreadyFollowed(current => current ?? follows.list);
+  }, [follows.list]);
+
+  if (!people || !alreadyFollowed) return <RowPlaceholders />;
+  const suggestions = people.filter(pubkey => pubkey !== follows.viewer && !alreadyFollowed.has(pubkey));
+  return suggestions.length > 0
+    ? <PeopleList pubkeys={suggestions} pool={pool} follows={follows} samples={samples} />
+    : <EmptyState title={topic ? `Nobody new is posting about #${topic}` : 'No new suggestions'}>Try another topic.</EmptyState>;
 }
-
-const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowProps) => {
-    const [peopleToFollow, setPeopleToFollow] = useState<Person[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [followingList, setFollowingList] = useState<string[]>([]);
-    const [selectedHashtag, setSelectedHashtag] = useState<string>("");
-    const [customHashtag, setCustomHashtag] = useState<string>("");
-    const [searchingPeople, setSearchingPeople] = useState(false);
-    const [currentIndex, setCurrentIndex] = useState(0);
-    const [hashtags, setHashtags] = useState<string[]>(["bitcoin", "btc", "nostr", "crypto", "food", "travel"]);
-    const [activeSlide, setActiveSlide] = useState<HTMLDivElement | null>(null);
-    const [carouselHeight, setCarouselHeight] = useState<number>();
-    const [showOstrich, setShowOstrich] = useState(false);
-    const location = useLocation();
-    const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
-    const poolRef = useRef(props.pool);
-    const keyValueRef = useRef(props.keyValue);
-    const [modalImage, setModalImage] = useState<string | null>(null);
-    const [touchStart, setTouchStart] = useState<number | null>(null);
-    const [touchEnd, setTouchEnd] = useState<number | null>(null);
-    const isPoolReady = useRelaysReady(props.pool);
-
-
-    useEffect(() => {
-        const params = new URLSearchParams(location.search);
-        const hashtagParam = params.get('hashtag');
-        if (hashtagParam) {
-            setHashtags(prevHashtags => {
-                if (!prevHashtags.includes(hashtagParam)) {
-                    return [...prevHashtags, hashtagParam];
-                }
-                return prevHashtags;
-            });
-            setSelectedHashtag(hashtagParam);
-        } else if (selectedHashtag === "") {
-            setSelectedHashtag("bitcoin");
-        }
-    }, [location]);
-
-    async function fetchFollowingList() {
-        if (!poolRef.current) return;
-        const pubkey = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
-        
-        setFollowingList(getFollowedPubkeys(await fetchLatest(poolRef.current, { kinds: [3], authors: [pubkey] })));
-        setLoading(false);
-    }
-
-    useEffect(() => { 
-        if (!props.pool || peopleToFollow.length === 0 || !isPoolReady) return;
-        
-        const fetchMetadata = async () => {
-            const authors = peopleToFollow.map(person => nip19.decode(person.npub).data as string);
-            const newAuthors = authors.filter(author => !metadata[author]);
-            
-            if (newAuthors.length === 0) return;
-    
-            const loaded = await loadMetadata(props.pool!, newAuthors);
-            setMetadata(prev => ({
-                ...prev,
-                ...Object.fromEntries(Object.entries(loaded).map(([pubkey, m]) => [pubkey, { name: m.name || 'Unknown', picture: m.picture }]))
-            }));
-        };
-    
-        fetchMetadata();
-    }, [peopleToFollow, isPoolReady, props.pool]);
-    
-    useEffect(() => {
-        setPeopleToFollow(prev => prev.map(person => {
-            const pubkey = nip19.decode(person.npub).data as string;
-            const personMetadata = metadata[pubkey];
-            return personMetadata ? {
-                ...person,
-                name: personMetadata.name || person.name,
-                picture: personMetadata.picture || person.picture
-            } : person;
-        }));
-    }, [metadata]);
-
-    async function setupFollowingList() {
-        if (!poolRef.current) return;
-    
-        setPeopleToFollow([]);
-        setCurrentIndex(0);
-        setSearchingPeople(true);
-        
-        const peopleSubscription = poolRef.current.subscribeManyEose(RELAYS, 
-            [{ kinds: [1], limit: 5, '#t': [selectedHashtag] }],
-            {
-                onevent(event) {
-                    const npub = nip19.npubEncode(event.pubkey);
-                    const pubkey = event.pubkey;
-                    setPeopleToFollow(prev => {
-                        if (!prev.some(p => p.npub === npub)) {
-                            const existingMetadata = metadata[pubkey];
-                            return [...prev, {
-                                name: existingMetadata?.name || 'Unknown',
-                                npub: npub,
-                                loadingFollowing: false,
-                                content: event.content,
-                                picture: existingMetadata?.picture
-                            }];
-                        }
-                        return prev;
-                    });
-                },
-                onclose() {
-                    setSearchingPeople(false);
-                }
-            }
-        );
-    
-        return () => {
-            peopleSubscription?.close();
-        };
-    }
-
-    useEffect(() => {
-        poolRef.current = props.pool;
-        keyValueRef.current = props.keyValue;
-        const setupCleanup = setupFollowingList();
-        fetchFollowingList().catch(error => {
-            console.error('Error loading follow list:', error);
-            setLoading(false);
-        });
-        return () => {
-            setupCleanup?.then(cleanup => cleanup?.());
-        };
-    }, [selectedHashtag, props.nostrExists]);
-
-    useEffect(() => {
-        const timer = setInterval(() => {
-            if (peopleToFollow.length > 0) {
-                setCurrentIndex((prevIndex) => (prevIndex + 1) % peopleToFollow.length);
-            }
-        }, 5000);
-
-        return () => clearInterval(timer);
-    }, [peopleToFollow]);
-
-    // Size the carousel to the slide on show, so a long post on another slide doesn't
-    // leave empty space below it. Observed because images change the height as they load.
-    useEffect(() => {
-        if (!activeSlide) return;
-        const observer = new ResizeObserver(() => setCarouselHeight(activeSlide.offsetHeight));
-        observer.observe(activeSlide);
-        return () => observer.disconnect();
-    }, [activeSlide]);
-
-    const handleTouchStart = (e: React.TouchEvent) => {
-        setTouchStart(e.targetTouches[0].clientX);
-    };
-      
-    const handleTouchMove = (e: React.TouchEvent) => {
-        setTouchEnd(e.targetTouches[0].clientX);
-    };
-      
-    const handleTouchEnd = () => {
-        if (!touchStart || !touchEnd) return;
-        const distance = touchStart - touchEnd;
-        const isLeftSwipe = distance > 50;
-        const isRightSwipe = distance < -50;
-      
-        if (isLeftSwipe) {
-          setCurrentIndex((prevIndex) => (prevIndex + 1) % peopleToFollow.length);
-        }
-        if (isRightSwipe) {
-          setCurrentIndex((prevIndex) => (prevIndex - 1 + peopleToFollow.length) % peopleToFollow.length);
-        }
-      
-        setTouchStart(null);
-        setTouchEnd(null);
-    };    
-
-    const handleFollow = async (person: Person) => {
-        if (!props.pool) return;
-        person.loadingFollowing = true;
-        const success = await handleFollowUnfollow(props.pool, props.nostrExists ?? false, props.keyValue, person.npub, false, followingList);
-        if (success) {
-            if (followingList.length === 0) {
-                setShowOstrich(true);
-            }
-            setFollowingList(prev => [...prev, nip19.decode(person.npub).data as string]);
-        }
-        setPeopleToFollow(prev => prev.map(p => p.npub === person.npub ? { ...p, loadingFollowing: false } : p));
-    };
-    
-    const handleUnfollow = async (person: Person) => {
-        if (!props.pool) return;
-        person.loadingFollowing = true;
-        const success = await handleFollowUnfollow(props.pool, props.nostrExists ?? false,
-            props.keyValue, person.npub, true, followingList
-        );
-        if (success) {
-            setFollowingList(prev => prev.filter(npub => npub !== nip19.decode(person.npub).data as string));
-        }
-        setPeopleToFollow(prev => prev.map(p => p.npub === person.npub ? { ...p, loadingFollowing: false } : p));
-    }
-
-    const handleCustomHashtagSubmit = (e: React.FormEvent<HTMLFormElement>) => {
-        e.preventDefault();
-        if (customHashtag.trim()) {
-            const newHashtag = customHashtag.trim();
-            if (!hashtags.includes(newHashtag)) {
-                setHashtags(prevHashtags => [...prevHashtags, newHashtag]);
-            }
-            setSelectedHashtag(newHashtag);
-            setCustomHashtag("");
-        }
-    };
-
-    const renderContent = (content: string) => {
-        const imgRegex = /(https?:\/\/.*\.(?:png|jpg|jpeg|gif))/i;
-        const linkRegex = /(https?:\/\/[^\s]+)/g;
-
-        const imgMatch = content.match(imgRegex);
-        if (imgMatch) {
-            return (
-                <img 
-                    src={imgMatch[0]} 
-                    alt="Content" 
-                    className="max-w-full h-auto cursor-pointer" 
-                    onClick={() => setModalImage(imgMatch[0])}
-                />
-            );
-        }
-
-        return content.split(linkRegex).map((part, i) => {
-            if (i % 2 === 1) {
-                return <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{part}</a>;
-            }
-            return part;
-        });
-    };
-
-    if (loading) {
-        return (<div className="h-screen"><Loading vCentered={false} /></div>);
-    }
-
-    return (
-        <div className="py-[64px] overflow-x-hidden">
-            <div className="flex flex-col items-center mb-8">
-                <div className="flex flex-wrap justify-center gap-2 mb-6 px-4">
-                    {hashtags.map((hashtag) => (
-                        <button
-                            key={hashtag}
-                            onClick={() => setSelectedHashtag(hashtag)}
-                            className={`px-4 py-2 rounded text-sm ${
-                                selectedHashtag === hashtag
-                                    ? 'bg-violet-600 text-white'
-                                    : 'bg-[var(--color-bg-card)] text-gray-300 hover:text-white border border-[var(--color-border)]'
-                            }`}
-                        >
-                            #{hashtag}
-                        </button>
-                    ))}
-                </div>
-                <form onSubmit={handleCustomHashtagSubmit} className="flex pb-[32px] w-full max-w-md px-4">
-                    <input
-                        type="text"
-                        value={customHashtag}
-                        onChange={(e) => setCustomHashtag(e.target.value)}
-                        placeholder="Enter custom hashtag"
-                        className="input-field rounded-r-none flex-grow"
-                    />
-                    <button
-                        type="submit"
-                        className="btn-primary rounded-l-none whitespace-nowrap"
-                    >
-                        Search
-                    </button>
-                </form>
-            </div>
-            {searchingPeople ? (
-                <Loading vCentered={false} />
-            ) : peopleToFollow.length === 0 ? (
-                <p className="text-center">No people to follow for #{selectedHashtag}</p>
-            ) : (
-                <div className="relative w-full max-w-3xl mx-auto">
-                    <div className="flex justify-center mb-4">
-                        {peopleToFollow.map((_, index) => (
-                            <button
-                                key={index}
-                                onClick={() => setCurrentIndex(index)}
-                                className={`h-3 w-3 rounded-full mx-1 ${
-                                    currentIndex === index ? 'bg-blue-500' : 'bg-gray-300'
-                                }`}
-                                aria-label={`Go to slide ${index + 1}`}
-                            />
-                        ))}
-                    </div>
-                    <div 
-                        className="overflow-hidden transition-[height] duration-300 ease-in-out"
-                        style={{ height: carouselHeight }}
-                        onTouchStart={handleTouchStart}
-                        onTouchMove={handleTouchMove}
-                        onTouchEnd={handleTouchEnd}
-                    >
-                    <div 
-                        className="flex items-start transition-transform duration-300 ease-in-out" 
-                        style={{ 
-                            transform: `translateX(${touchEnd && touchStart ? (touchEnd - touchStart) - (currentIndex * 100) : -currentIndex * 100}%)` 
-                        }}
-                        >
-                            {peopleToFollow.map((person, index) => (
-                                <div key={index} ref={index === currentIndex ? setActiveSlide : undefined} className="w-full flex-shrink-0 p-4">
-                                    <div className="flex items-center mb-4 pb-[16px]">
-                                        <Link to={`/profile/${person.npub}`}>
-                                            {person.picture ? (
-                                                <img 
-                                                    src={person.picture} 
-                                                    alt={`${person.name}'s profile`} 
-                                                    className="w-[64px] h-[64px] rounded-full object-cover mr-4"
-                                                    onError={(e) => {
-                                                        const target = e.target as HTMLImageElement;
-                                                        target.onerror = null;
-                                                        target.src = '/ostrich.png';
-                                                    }}
-                                                />
-                                            ) : (
-                                                <UserCircleIcon className="w-[64px] h-[64px] text-gray-300 mr-4" />
-                                            )}
-                                        </Link>
-                                        <div className="flex-grow flex items-center justify-between">
-                                            <span className="font-semibold">{person.name}</span>
-                                            <button 
-                                                onClick={() => followingList.includes(nip19.decode(person.npub).data as string) ? handleUnfollow(person) : handleFollow(person)}
-                                                className={`px-6 py-3 rounded ${
-                                                    followingList.includes(nip19.decode(person.npub).data as string)
-                                                        ? 'bg-red-500 hover:bg-red-600 text-white'
-                                                        : 'btn-primary'
-                                                }`}
-                                            >
-                                                {followingList.includes(nip19.decode(person.npub).data as string) ? (
-                                                    <>
-                                                        <UserMinusIcon className="h-5 w-5 inline-block mr-2" />
-                                                        Unfollow
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <UserPlusIcon className="h-5 w-5 inline-block mr-2" />
-                                                        Follow
-                                                    </>
-                                                )}
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <p className="text-gray-500 break-words">{renderContent(person.content || '')}</p>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                </div>
-            )}
-            <Ostrich show={showOstrich} onClose={() => setShowOstrich(false)} 
-                text="Congratulations on following your first user! Now, go " linkText="publish your first note!" 
-                linkUrl="/" />
-            {modalImage && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" onClick={() => setModalImage(null)}>
-                    <div className="max-w-3xl max-h-3xl">
-                        <img src={modalImage} alt="Enlarged content" className="max-w-full max-h-full" />
-                    </div>
-                </div>
-            )}
-        </div>
-    );
-}
-
-export default PeopleToFollow;
