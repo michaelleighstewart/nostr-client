@@ -1,7 +1,7 @@
 
 import { fetchLatest, publishEvent, signEvent, useRelaysReady } from '../utils/relayPool';
 import { SimplePool } from "nostr-tools";
-import { uploadFile } from "../utils/helperFunctions";
+import { UploadError, uploadFile } from "../utils/helperFunctions";
 import { useState, useEffect, useRef } from "react";
 import Loading from "./Loading";
 import { showCustomToast } from "./CustomToast";
@@ -60,10 +60,10 @@ const EditProfile : React.FC<EditProfileProps> = (props: EditProfileProps) => {
     
         setUploadingPicture(true);
         try {
-            setPicture(await uploadFile(file));
+            setPicture(await uploadFile(file, props.nostrExists, props.keyValue));
         } catch (error) {
             console.error('Error uploading picture:', error);
-            showCustomToast("Failed to upload picture. Please try again.", "error");
+            showCustomToast(error instanceof UploadError ? error.message : "Failed to upload picture. Please try again.", "error");
         } finally {
             setUploadingPicture(false);
         }

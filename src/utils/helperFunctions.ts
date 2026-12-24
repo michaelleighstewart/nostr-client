@@ -202,16 +202,38 @@ export const getBase64 = (file: File) => {
   });
 }
 
-/** Uploads an image or video and returns its public URL. */
-export async function uploadFile(file: File): Promise<string> {
+// Matches the limit in upload-lambda/handler.mjs
+const MAX_UPLOAD_BYTES = 4.4 * 1000 * 1000;
+
+/** An upload failure whose message is safe to show to the user. */
+export class UploadError extends Error {}
+
+/** Uploads an image or video, signed with the user's key, and returns its public URL. */
+export async function uploadFile(file: File, nostrExists: boolean | null, keyValue: string | null): Promise<string> {
+  if (file.size > MAX_UPLOAD_BYTES) throw new UploadError('Files can be up to 4.4 MB');
+
+  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  const auth = await signEvent({
+    kind: 27235,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ['u', API_URLS.FILE_UPLOAD],
+      ['method', 'POST'],
+      ['payload', Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')],
+    ],
+    content: '',
+  }, nostrExists, keyValue);
+
   const response = await fetch(API_URLS.FILE_UPLOAD, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ file: await getBase64(file), contentType: file.type })
+    body: JSON.stringify({ file: await getBase64(file), contentType: file.type, auth })
   });
   if (!response.ok) throw new Error(`Upload failed with status ${response.status}`);
+  // The API always answers 200 and puts the real status inside
   const data = await response.json();
-  const url = data.body && JSON.parse(data.body).url;
+  const { url, error } = data.body ? JSON.parse(data.body) : { url: null, error: null };
+  if (data.statusCode >= 400 && data.statusCode < 500 && error) throw new UploadError(error);
   if (!url) throw new Error('Upload did not return a URL');
   return url;
 }

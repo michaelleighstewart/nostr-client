@@ -4,7 +4,7 @@ import { nip19, SimplePool } from "nostr-tools";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import NotesList from "./NotesList";
 import { useDebounce } from "use-debounce";
-import { uploadFile, sendMessage } from "../utils/helperFunctions";
+import { UploadError, uploadFile, sendMessage } from "../utils/helperFunctions";
 import { ExtendedEvent, Metadata, User } from "../utils/interfaces";
 import Loading from "./Loading";
 import { fetchUserMetadata, getFollowing, getUserPublicKey } from "../utils/profileUtils";
@@ -367,11 +367,11 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
 
       setUploadingImage(true);
       try {
-        const imageUrl = await uploadFile(file);
+        const imageUrl = await uploadFile(file, props.nostrExists, props.keyValue);
         setMessage(prevMessage => prevMessage + ' ' + imageUrl);
       } catch (error) {
         console.error('Error uploading image:', error);
-        showCustomToast("Failed to upload image. Please try again.", "error");
+        showCustomToast(error instanceof UploadError ? error.message : "Failed to upload image. Please try again.", "error");
       } finally {
         setUploadingImage(false);
       }
@@ -383,11 +383,11 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
 
       setUploadingVideo(true);
       try {
-        const videoUrl = await uploadFile(file);
+        const videoUrl = await uploadFile(file, props.nostrExists, props.keyValue);
         setMessage(prevMessage => prevMessage + ' ' + videoUrl);
       } catch (error) {
         console.error('Error uploading video:', error);
-        showCustomToast("Failed to upload video. Please try again.", "error");
+        showCustomToast(error instanceof UploadError ? error.message : "Failed to upload video. Please try again.", "error");
       } finally {
         setUploadingVideo(false);
       }
