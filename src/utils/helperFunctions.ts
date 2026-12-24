@@ -161,19 +161,20 @@ export async function sendMessage(
   }
 }
 
+/** Returns the pubkey it was reposted as, or null if that failed. */
 export async function repostMessage(
   pool: SimplePool | null,
   nostrExists: boolean | null,
   keyValue: string | null,
   originalEventId: string,
   originalEventPubkey: string
-): Promise<boolean> {
-  if (!pool) return false;
+): Promise<string | null> {
+  if (!pool) return null;
   
   try {
     // NIP-18: the content is the original signed event, or empty if we can't get it
     const original = await fetchLatest(pool, { ids: [originalEventId] });
-    await publishEvent(pool, await signEvent({
+    const repost = await signEvent({
       kind: 6,
       created_at: Math.floor(Date.now() / 1000),
       content: original ? JSON.stringify(original) : '',
@@ -181,11 +182,12 @@ export async function repostMessage(
         ['e', originalEventId, RELAYS[0]],
         ['p', originalEventPubkey]
       ],
-    }, nostrExists, keyValue));
-    return true;
+    }, nostrExists, keyValue);
+    await publishEvent(pool, repost);
+    return repost.pubkey;
   } catch (error) {
     console.error("Error reposting message: ", error);
-    return false;
+    return null;
   }
 }
 

@@ -36,6 +36,12 @@ export function buildFeedFilter(
   return { kinds, authors, since, until, limit: discardsSome ? 30 : 5 };
 }
 
+/** NIP-10: marked tags first, then the older convention where the last e tag is the parent. */
+export function getParentId(tags: string[][]): string | undefined {
+  const eTags = tags.filter(tag => tag[0] === 'e' && tag[3] !== 'mention');
+  return (eTags.find(tag => tag[3] === 'reply') ?? eTags.find(tag => tag[3] === 'root') ?? eTags[eTags.length - 1])?.[1];
+}
+
 /** NIP-10: a reply has an `e` tag that isn't just a mention. */
 export function isReply(tags: string[][]): boolean {
   return tags.some(tag => tag[0] === 'e' && tag[3] !== 'mention');

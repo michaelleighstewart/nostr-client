@@ -8,16 +8,9 @@ const ONE_DAY = 24 * 60 * 60 * 1000;
 const METADATA_CACHE_KEY = 'nostr_metadata_cache';
 const CACHE_EXPIRY_TIME = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
 
-const COUNTS_CACHE_KEY = 'nostr_counts_cache';
-const ONE_HOUR = 60 * 60 * 1000;
-
-interface CachedCounts {
-  reactions: number;
-  dislikes: number;
-  reposts: number;
-  replies: number;
-  timestamp: number;
-}
+export const NOTE_STATS_CACHE_KEY = 'note_stats_cache';
+// Replaced by the key above
+localStorage.removeItem('nostr_counts_cache');
 
 /** localStorage throws when full; caching must never break the page. */
 export function safeSetItem(key: string, value: string): boolean {
@@ -27,7 +20,7 @@ export function safeSetItem(key: string, value: string): boolean {
   } catch {
     // Drop the rebuildable caches and try once more
     localStorage.removeItem(METADATA_CACHE_KEY);
-    localStorage.removeItem(COUNTS_CACHE_KEY);
+    localStorage.removeItem(NOTE_STATS_CACHE_KEY);
     Object.keys(localStorage).filter(k => k.startsWith(NOTES_CACHE_KEY_PREFIX)).forEach(k => localStorage.removeItem(k));
     try {
       localStorage.setItem(key, value);
@@ -115,34 +108,3 @@ export function clearCachedNotesOlderThanOneDay(algoId: string | null): void {
   }
 }
 
-export function getCachedCounts(noteId: string): CachedCounts | null {
-  const cachedData = localStorage.getItem(COUNTS_CACHE_KEY);
-  if (cachedData) {
-    const parsedCache = JSON.parse(cachedData);
-    const cachedCounts = parsedCache[noteId];
-    if (cachedCounts && Date.now() - cachedCounts.timestamp < ONE_HOUR) {
-      return cachedCounts;
-    }
-  }
-  return null;
-}
-
-export function setCachedCounts(noteId: string, counts: CachedCounts): void {
-  const cachedData = localStorage.getItem(COUNTS_CACHE_KEY);
-  const parsedCache = cachedData ? JSON.parse(cachedData) : {};
-  parsedCache[noteId] = {
-    ...counts,
-    timestamp: Date.now()
-  };
-  safeSetItem(COUNTS_CACHE_KEY, JSON.stringify(parsedCache));
-}
-
-export function updateCachedCounts(noteId: string, newCounts: Partial<CachedCounts>): void {
-  const cachedData = localStorage.getItem(COUNTS_CACHE_KEY);
-  const parsedCache = cachedData ? JSON.parse(cachedData) : {};
-  const existingCounts = parsedCache[noteId] || { reactions: 0, dislikes: 0, reposts: 0, replies: 0 };
-
-  // Callers pass totals, not increments
-  parsedCache[noteId] = { ...existingCounts, ...newCounts, timestamp: Date.now() };
-  safeSetItem(COUNTS_CACHE_KEY, JSON.stringify(parsedCache));
-}
