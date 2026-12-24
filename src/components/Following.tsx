@@ -1,3 +1,6 @@
+import { getFollowedPubkeys } from '../utils/profileUtils';
+import { loadMetadata } from '../utils/metadataLoader';
+import { fetchLatest, useRelaysReady } from '../utils/relayPool';
 import React, { useState, useEffect, useRef } from "react";
 import { SimplePool, Event, nip19 } from "nostr-tools";
 import { useParams, Link } from "react-router-dom";
@@ -32,14 +35,8 @@ const Following: React.FC<FollowingProps> = ({ pool }) => {
     const [currentPage, setCurrentPage] = useState(0);
     const touchStartX = useRef<number | null>(null);
     const touchEndX = useRef<number | null>(null);
-    const [isPoolReady, setIsPoolReady] = useState(false);
+    const isPoolReady = useRelaysReady(pool);
 
-    useEffect(() => {
-        if (pool) {
-          const isReady = RELAYS.every(relay => pool?.ensureRelay(relay));
-          setIsPoolReady(isReady);
-        }
-    }, [pool]);
 
     useEffect(() => {
         if (!isPoolReady) return;
@@ -87,63 +84,25 @@ const Following: React.FC<FollowingProps> = ({ pool }) => {
                 }
             }
 
-            const followingEvent: Event | null = await pool.get(RELAYS, {
-                kinds: [3],
-                authors: [pk],
-            });
-
-            if (!followingEvent) {
-                setLoading(false);
-                return;
-            }
-
-            const followingPubkeys = followingEvent.tags
-                .filter(tag => tag[0] === 'p')
-                .map(tag => tag[1]);
-
-            const followingProfiles: Event[] = [];
-            await new Promise<void>((resolve) => {
-                activeSub = pool.subscribeMany(
-                    RELAYS,
-                    [{ kinds: [0], authors: followingPubkeys }],
-                    {
-                        onevent(event) {
-                            followingProfiles.push(event);
-                        },
-                        oneose() {
-                            resolve();
-                        }
-                    }
-                );
-            });
-
-            const followingData: FollowingData[] = followingPubkeys.map(followingPubkey => {
-                const profile = followingProfiles.find(event => event.pubkey === followingPubkey);
-                let profileData = {};
-                if (profile) {
-                    try {
-                        profileData = JSON.parse(profile.content);
-                    } catch (e) {
-                        console.error("Error parsing profile data", e);
-                    }
-                }
-                return {
-                    npub: nip19.npubEncode(followingPubkey),
-                    name: (profileData as any).name || (profileData as any).display_name,
-                    picture: (profileData as any).picture,
-                };
-            });
+            const followingPubkeys = getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [pk] }));
+            const profiles = await loadMetadata(pool, followingPubkeys);
+            if (cancelled) return;
+            const followingData: FollowingData[] = followingPubkeys.map(pubkey => ({
+                npub: nip19.npubEncode(pubkey),
+                name: profiles[pubkey]?.name,
+                picture: profiles[pubkey]?.picture,
+            }));
 
             setFollowing(followingData);
             setLoading(false);
         };
 
-        let activeSub: any;
+        let cancelled = false;
 
         fetchUserMetadata();
         fetchFollowing();
         return () => {
-            activeSub?.close();
+            cancelled = true;
         };
     }, [isPoolReady, npub]);
 
@@ -178,20 +137,20 @@ const Following: React.FC<FollowingProps> = ({ pool }) => {
     const pageCount = Math.ceil(following.length / FOLLOWING_PER_PAGE);
 
     return (
-        <div className="py-64">
+        <div className="py-[64px]">
             <Link
                 to={`/profile/${npub}`}
                 className="inline-flex items-center mb-4 p-2 text-blue-500 hover:text-blue-600 transition-colors"
             >
-                <ArrowLeftIcon className="w-64 h-64 mr-2" />
+                <ArrowLeftIcon className="w-[64px] h-[64px] mr-2" />
                 {userMetadata.picture ? (
                     <img
                         src={userMetadata.picture}
                         alt={userMetadata.name || 'Profile'}
-                        className="w-64 h-64 rounded-full object-cover"
+                        className="w-[64px] h-[64px] rounded-full object-cover"
                     />
                 ) : (
-                    <UserCircleIcon className="w-64 h-64" />
+                    <UserCircleIcon className="w-[64px] h-[64px]" />
                 )}
             </Link>
             <h1 className="text-2xl font-bold mb-4">Following</h1>
@@ -220,12 +179,12 @@ const Following: React.FC<FollowingProps> = ({ pool }) => {
                     >
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 p-4">
                             {following.slice(pageIndex * FOLLOWING_PER_PAGE, (pageIndex + 1) * FOLLOWING_PER_PAGE).map((follow) => (
-                                <div key={follow.npub} className="flex flex-col items-center justify-between p-32 border rounded hover:shadow-md transition-shadow h-full">
+                                <div key={follow.npub} className="flex flex-col items-center justify-between p-[32px] border rounded hover:shadow-md transition-shadow h-full">
                                     <Link
                                         to={`/profile/${follow.npub}`}
                                         className="flex flex-col items-center"
                                     >
-                                        <div className="w-80 h-80 mb-4 overflow-hidden rounded-full">
+                                        <div className="w-[80px] h-[80px] mb-4 overflow-hidden rounded-full">
                                             {follow.picture ? (
                                                 <img
                                                     src={follow.picture}

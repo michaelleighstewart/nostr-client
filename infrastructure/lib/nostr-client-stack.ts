@@ -2,14 +2,12 @@ import { Stack, StackProps } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import {RemovalPolicy} from 'aws-cdk-lib';
 import {Bucket} from 'aws-cdk-lib/aws-s3';
-import {CloudFrontWebDistribution, OriginProtocolPolicy, ViewerProtocolPolicy, ViewerCertificate, LambdaEdgeEventType} from 'aws-cdk-lib/aws-cloudfront';
+import {CloudFrontWebDistribution, OriginProtocolPolicy, ViewerProtocolPolicy, ViewerCertificate} from 'aws-cdk-lib/aws-cloudfront';
 import {BucketDeployment, Source} from 'aws-cdk-lib/aws-s3-deployment';
 import {HostedZone, ARecord, RecordTarget} from "aws-cdk-lib/aws-route53";
 import {CloudFrontTarget} from 'aws-cdk-lib/aws-route53-targets';
 import {Certificate} from "aws-cdk-lib/aws-certificatemanager";
 import {StringParameter} from 'aws-cdk-lib/aws-ssm';
-import {NodejsFunction} from 'aws-cdk-lib/aws-lambda-nodejs';
-import { Runtime, Version } from 'aws-cdk-lib/aws-lambda';
 
 interface NostrClientStackProps extends StackProps {
   readonly environmentName: string;
@@ -39,15 +37,6 @@ export class NostrClientStack extends Stack {
       removalPolicy: RemovalPolicy.DESTROY
     });
 
-    // Retrieve the secret
-    const preRenderSecretKey = StringParameter.valueForStringParameter(this, '/prerenderToken');
-    
-    const prerenderToken = preRenderSecretKey.toString();
-    const prerenderFunctionArn = StringParameter.valueForStringParameter(this, '/prerenderLambdaArn');
-
-    const functionVersion = Version.fromVersionArn(this, 'Version', prerenderFunctionArn);
-    
-  
     const siteDistribution = new CloudFrontWebDistribution(this, "GhostcopywriteSiteDistribution_" + props!.environmentName!, {
       originConfigs: [{
           customOriginSource: {
@@ -55,17 +44,20 @@ export class NostrClientStack extends Stack {
               originProtocolPolicy: OriginProtocolPolicy.HTTP_ONLY
           },
           behaviors: [{
-            isDefaultBehavior: true,
-            lambdaFunctionAssociations: [{
-              eventType: LambdaEdgeEventType.ORIGIN_REQUEST,
-              lambdaFunction: functionVersion
-            }]
+            isDefaultBehavior: true
           }]
       }],
       viewerCertificate: ViewerCertificate.fromAcmCertificate(certificate, {
         aliases: [env == 'prod' ? 'ghostcopywrite.com' : env + '.ghostcopywrite.com']
       }),
-      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS
+      viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      // Routes like /profile only exist in the client-side router
+      errorConfigurations: [{
+        errorCode: 404,
+        responseCode: 200,
+        responsePagePath: '/index.html',
+        errorCachingMinTtl: 10
+      }]
     });
   
     new BucketDeployment(this, "GhostcopywriteDeployment_" + props!.environmentName!, {

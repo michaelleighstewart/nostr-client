@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { SimplePool, Event, getPublicKey } from 'nostr-tools';
+import { SimplePool, Event } from 'nostr-tools';
 import { RELAYS } from '../utils/constants';
 import Loading from './Loading';
 import { Link } from 'react-router-dom';
 import { nip19 } from 'nostr-tools';
-import { bech32Decoder } from "../utils/helperFunctions";
+import { loadMetadata } from "../utils/metadataLoader";
+import { getUserPublicKey } from "../utils/profileUtils";
 
 interface NotificationsProps {
   pool: SimplePool | null;
@@ -32,25 +33,14 @@ const Notifications: React.FC<NotificationsProps> = ({ pool, nostrExists, keyVal
 
   useEffect(() => {
     if (!pool) return;
+    let sub: ReturnType<SimplePool['subscribeMany']> | undefined;
+    let cancelled = false;
 
     const fetchNotifications = async () => {
-      let pk = "";
-      if (nostrExists) {
-        try {
-          pk = await (window as any).nostr.getPublicKey();
-        } catch (error) {
-          console.warn("Nostr extension error:", (error as Error).message);
-          let sk = keyValue;
-          let skDecoded = bech32Decoder('nsec', sk);
-          pk = getPublicKey(skDecoded);
-        }
-      } else {
-        let sk = keyValue;
-        let skDecoded = bech32Decoder('nsec', sk);
-        pk = getPublicKey(skDecoded);
-      }
+      const pk = await getUserPublicKey(nostrExists ?? false, keyValue);
+      if (cancelled) return;
 
-      const sub = pool.subscribeMany(
+      sub = pool.subscribeMany(
         RELAYS,
         [
           {
@@ -75,7 +65,7 @@ const Notifications: React.FC<NotificationsProps> = ({ pool, nostrExists, keyVal
                   created_at: event.created_at,
                   kind: event.kind
                 }
-              ];
+              ].sort((a, b) => b.created_at - a.created_at);
             });
           },
           oneose() {
@@ -84,51 +74,23 @@ const Notifications: React.FC<NotificationsProps> = ({ pool, nostrExists, keyVal
         }
       );
 
-      return () => {
-        sub.close();
-      };
     };
 
-    fetchNotifications();
+    fetchNotifications().catch(error => {
+      console.error('Error loading notifications:', error);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+      sub?.close();
+    };
   }, [pool, nostrExists, keyValue]);
 
   useEffect(() => {
     if (!pool || notifications.length === 0) return;
 
-    const fetchUserMetadata = () => {
-      const uniquePubkeys = [...new Set(notifications.map(n => n.pubkey))];
-
-      const sub = pool.subscribeMany(
-        RELAYS,
-        [
-          {
-            kinds: [0],
-            authors: uniquePubkeys
-          }
-        ],
-        {
-          onevent(event: Event) {
-            const metadata = JSON.parse(event.content);
-            setUserMetadata(prev => ({
-              ...prev,
-              [event.pubkey]: {
-                name: metadata.name,
-                picture: metadata.picture
-              }
-            }));
-          },
-          oneose() {
-            sub.close();
-          }
-        }
-      );
-
-      return () => {
-        sub.close();
-      };
-    };
-
-    fetchUserMetadata();
+    loadMetadata(pool, notifications.map(n => n.pubkey))
+      .then(loaded => setUserMetadata(prev => ({ ...prev, ...loaded })));
   }, [pool, notifications]);
 
   if (loading) return <div className="h-screen"><Loading vCentered={false} /></div>;

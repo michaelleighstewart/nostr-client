@@ -2,7 +2,10 @@ import { bech32 } from 'bech32';
 import { Buffer } from 'buffer';
 import { RELAYS } from "../utils/constants";
 import { LightningAddress } from "@getalby/lightning-tools";
-import { SimplePool, getPublicKey, finalizeEvent } from "nostr-tools";
+import { SimplePool } from "nostr-tools";
+import { getMetadataFromCache } from "./cachingUtils";
+import { API_URLS } from "./apiConstants";
+import { fetchLatest, publishEvent, signEvent } from "./relayPool";
 import { ExtendedEvent, Reaction, User } from "./interfaces";
 
 export function insertEventIntoDescendingList<T extends ExtendedEvent>(
@@ -55,102 +58,63 @@ export function bech32Decoder(currPrefix: string, data: string) {
   return Buffer.from(bech32.fromWords(words));
 }
 
+/** Where to send a user's zaps. Older profiles here kept the lightning address in nip05. */
+export function getZapAddress(user: User): string {
+  return getMetadataFromCache(user.pubkey)?.lud16 || user.nip05 || '';
+}
+
 export async function sendZap(user: User, id: string) {
-  if (user.nip05) {
-    const ln = new LightningAddress(user.nip05);
-    await ln.fetch();
-    const event = {
-        satoshi: 10,
-        comment: "Awesome note!",
-        relays: RELAYS,
-        e: id
-    };
-    await ln.zap(event);
-  }
+  const ln = new LightningAddress(getZapAddress(user));
+  await ln.fetch();
+  await ln.zap({
+    satoshi: 10,
+    comment: "Awesome note!",
+    relays: RELAYS,
+    e: id
+  });
 }
 
 //NIP-25: https://github.com/nostr-protocol/nips/blob/master/25.md
-export async function reactToPost(user: User, id: string, pool: SimplePool | null, nostrExists: boolean | null, reaction: string, publicKey: string | null, keyValue: string | null): Promise<Reaction | null> {
-  const event = {
-    kind: 7,
-    created_at: Math.floor(Date.now() / 1000),
-    content: reaction,
-    tags: [
-      ['e', id],
-      ['p', user.pubkey],
-    ],
-  };
-  if (nostrExists) {
-    try {
-      const signedEvent = await (window as any).nostr.signEvent(event);
-      await pool?.publish(RELAYS, signedEvent);
-      return {
-        id: signedEvent.id,
-        liker_pubkey: publicKey ?? "",
-        type: reaction,
-        sig: signedEvent.sig,
-      };
-    } catch {
-      console.log("Unable to react to note");
-    }
+export async function reactToPost(user: User, id: string, pool: SimplePool | null, nostrExists: boolean | null, reaction: string, keyValue: string | null): Promise<Reaction | null> {
+  try {
+    const signedEvent = await signEvent({
+      kind: 7,
+      created_at: Math.floor(Date.now() / 1000),
+      content: reaction,
+      tags: [
+        ['e', id],
+        ['p', user.pubkey],
+      ],
+    }, nostrExists, keyValue);
+    await publishEvent(pool, signedEvent);
+    return {
+      id: signedEvent.id,
+      liker_pubkey: signedEvent.pubkey,
+      type: reaction,
+      sig: signedEvent.sig,
+    };
+  } catch (error) {
+    console.error("Unable to react to note:", error);
+    return null;
   }
-  else {
-    try {
-      let sk = keyValue ?? "";
-      let skDecoded = bech32Decoder('nsec', sk);
-      let pk = getPublicKey(skDecoded);
-      let eventFinal = finalizeEvent(event, skDecoded);
-      await pool?.publish(RELAYS, eventFinal);
-      return {
-        id: eventFinal.id,
-        liker_pubkey: pk,
-        type: reaction,
-        sig: eventFinal.sig,
-      };
-    } catch {
-      console.log("Unable to react to note");
-    }
-  }
-  return null;
 }
 
 //NIP-09: https://github.com/nostr-protocol/nips/blob/master/09.md
 export async function deletePost(id: string, pool: SimplePool | null, nostrExists: boolean | null, keyValue: string | null) {
-  const event = {
-    kind: 5,
-    created_at: Math.floor(Date.now() / 1000),
-    content: "Note deleted",
-    tags: [
-      ['e', id],
-      ['k', '1']
-    ],
-  };
-  if (nostrExists) {
-    try {
-      const signedEvent = await (window as any).nostr.signEvent(event);
-      await pool?.publish(RELAYS, signedEvent);
-      return {
-        success: true,
-      };
-    } catch {
-      console.log("Unable to delete post");
-    }
-  }
-  else {
-    try {
-      let sk = keyValue ?? "";
-      let skDecoded = bech32Decoder('nsec', sk);
-      let eventFinal = finalizeEvent(event, skDecoded);
-      await pool?.publish(RELAYS, eventFinal);
-      return {
-        success: true,
-      };
-    } catch {
-      console.log("Unable to delete post");
-    }
-  }
-  return {
-    success: false,
+  try {
+    await publishEvent(pool, await signEvent({
+      kind: 5,
+      created_at: Math.floor(Date.now() / 1000),
+      content: "Note deleted",
+      tags: [
+        ['e', id],
+        ['k', '1']
+      ],
+    }, nostrExists, keyValue));
+    return { success: true };
+  } catch (error) {
+    console.error("Unable to delete post:", error);
+    return { success: false };
   }
 }
 
@@ -181,31 +145,12 @@ export async function sendMessage(
   if (!pool) return false;
   setPosting(true);
   try {
-    if (nostrExists) {
-      let event = {
-        kind: 1,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [],
-        content: message,
-      }
-      await (window as any).nostr.signEvent(event).then(async (eventToSend: any) => {
-        await pool?.publish(RELAYS, eventToSend);
-      });
-    }
-    else {
-      let sk = keyValue ?? "";
-      let skDecoded = bech32Decoder('nsec', sk);
-      let pk = getPublicKey(skDecoded);
-      let event = {
-        kind: 1,
-        pubkey: pk,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [],
-        content: message,
-      }
-      let eventFinal = finalizeEvent(event, skDecoded);
-      await pool?.publish(RELAYS, eventFinal);
-    }
+    await publishEvent(pool, await signEvent({
+      kind: 1,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [],
+      content: message,
+    }, nostrExists, keyValue));
     setMessage('');
     return true;
   } catch (error) {
@@ -221,43 +166,22 @@ export async function repostMessage(
   nostrExists: boolean | null,
   keyValue: string | null,
   originalEventId: string,
-  originalEventPubkey: string,
-  originalPostContent: string = ""
+  originalEventPubkey: string
 ): Promise<boolean> {
   if (!pool) return false;
   
   try {
-    const event = {
+    // NIP-18: the content is the original signed event, or empty if we can't get it
+    const original = await fetchLatest(pool, { ids: [originalEventId] });
+    await publishEvent(pool, await signEvent({
       kind: 6,
-      content: JSON.stringify({
-        id: originalEventId,
-        pubkey: originalEventPubkey,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [
-          ['e', originalEventId],
-          ['p', originalEventPubkey]
-        ],
-        content: originalPostContent,
-      }),
       created_at: Math.floor(Date.now() / 1000),
+      content: original ? JSON.stringify(original) : '',
       tags: [
-        ['e', originalEventId],
+        ['e', originalEventId, RELAYS[0]],
         ['p', originalEventPubkey]
       ],
-      //content: comment,
-    };
-
-    if (nostrExists) {
-      const signedEvent = await (window as any).nostr.signEvent(event);
-      await pool.publish(RELAYS, signedEvent);
-    } else {
-      const sk = keyValue ?? "";
-      const skDecoded = bech32Decoder('nsec', sk);
-      const pk = getPublicKey(skDecoded);
-      const eventWithPubkey = { ...event, pubkey: pk };
-      const eventFinal = finalizeEvent(eventWithPubkey, skDecoded);
-      await pool.publish(RELAYS, eventFinal);
-    }
+    }, nostrExists, keyValue));
     return true;
   } catch (error) {
     console.error("Error reposting message: ", error);
@@ -276,4 +200,18 @@ export const getBase64 = (file: File) => {
     };
     reader.onerror = (error) => reject(error);
   });
+}
+
+/** Uploads an image or video and returns its public URL. */
+export async function uploadFile(file: File): Promise<string> {
+  const response = await fetch(API_URLS.FILE_UPLOAD, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file: await getBase64(file), contentType: file.type })
+  });
+  if (!response.ok) throw new Error(`Upload failed with status ${response.status}`);
+  const data = await response.json();
+  const url = data.body && JSON.parse(data.body).url;
+  if (!url) throw new Error('Upload did not return a URL');
+  return url;
 }

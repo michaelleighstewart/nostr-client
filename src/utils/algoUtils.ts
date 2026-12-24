@@ -1,5 +1,9 @@
-import { SimplePool } from "nostr-tools";
+import { Event, SimplePool } from "nostr-tools";
 import { RELAYS } from "./constants";
+import { getFollowedPubkeys } from "./profileUtils";
+
+// Second-degree networks run to tens of thousands of people, more than relays will search
+const MAX_AUTHORS = 1000;
 
 interface BYOAlgo {
     byoDegrees: number;
@@ -41,43 +45,28 @@ export async function constructFilterFromBYOAlgo(byoAlgo: BYOAlgo | null, follow
 
     if (filter.kinds.length === 0) filter.kinds.push(1);
 
-    let followingStructure: FollowingStructure[] = [];
+    const followingStructure: FollowingStructure[] = [];
 
     if (byoAlgo.byoDegrees > 1) {
         const allFollowers = new Set(followers);
-        const chunkSize = 50;
+        const newest = new Map<string, Event>();
+        const chunks: string[][] = [];
+        for (let i = 0; i < followers.length; i += 50) chunks.push(followers.slice(i, i + 50));
 
-        for (let i = 0; i < followers.length; i += chunkSize) {
-            const chunk = followers.slice(i, i + chunkSize);
-            await new Promise<void>((resolve) => {
-                const chunkFollowing: Record<string, string[]> = {};
-                chunk.forEach(f => { chunkFollowing[f] = []; });
-                const sub = pool.subscribeManyEose(
-                    RELAYS,
-                    [{ kinds: [3], authors: chunk }],
-                    {
-                        onevent(event) {
-                            const newFollowing = event.tags
-                                .filter(tag => tag[0] === 'p')
-                                .map(tag => tag[1]);
-                            if (chunkFollowing[event.pubkey]) {
-                                chunkFollowing[event.pubkey].push(...newFollowing);
-                            }
-                        },
-                        onclose() {
-                            sub?.close();
-                            for (const [pubkey, following] of Object.entries(chunkFollowing)) {
-                                followingStructure.push({ id: pubkey, following });
-                                following.forEach(f => allFollowers.add(f));
-                            }
-                            resolve();
-                        }
-                    }
-                );
-            });
-        }
+        const events = (await Promise.all(
+            chunks.map(chunk => pool.querySync(RELAYS, { kinds: [3], authors: chunk }))
+        )).flat();
+        events.forEach(event => {
+            const existing = newest.get(event.pubkey);
+            if (!existing || event.created_at > existing.created_at) newest.set(event.pubkey, event);
+        });
+        newest.forEach((event, id) => {
+            const following = getFollowedPubkeys(event);
+            followingStructure.push({ id, following });
+            following.forEach(f => allFollowers.add(f));
+        });
 
-        filter.authors = Array.from(allFollowers);
+        filter.authors = Array.from(allFollowers).slice(0, MAX_AUTHORS);
     }
 
     return { filter, followingStructure };

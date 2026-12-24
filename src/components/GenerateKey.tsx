@@ -6,7 +6,9 @@ import { ClipboardDocumentIcon } from '@heroicons/react/24/outline';
 import { showCustomToast } from './CustomToast';
 import Ostrich from './Ostrich';
 import { RELAYS } from "../utils/constants";
-import { bech32Decoder } from "../utils/helperFunctions";
+import { bech32Decoder, uploadFile } from "../utils/helperFunctions";
+import { publishEvent } from '../utils/relayPool';
+import { safeSetItem } from '../utils/cachingUtils';
 import { Helmet } from 'react-helmet-async';
 
 interface GenerateKeyProps {
@@ -111,18 +113,15 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
 
     useEffect(() => {
         if (!isLoading && !localIsLoggedIn) {
-            setTimeout(() => {
-                setShowNpubDialog(true);
-            }, 1000);
-
-            setTimeout(() => {
-                setShowNpubDialog(false);
-                setShowNsecDialog(true);
-            }, 6000);
-
-            setTimeout(() => {
-                setShowNsecDialog(false);
-            }, 11000);
+            const timers = [
+                setTimeout(() => setShowNpubDialog(true), 1000),
+                setTimeout(() => {
+                    setShowNpubDialog(false);
+                    setShowNsecDialog(true);
+                }, 6000),
+                setTimeout(() => setShowNsecDialog(false), 11000)
+            ];
+            return () => timers.forEach(clearTimeout);
         }
     }, [isLoading, localIsLoggedIn]);
 
@@ -150,21 +149,9 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
         const _signedEvent = finalizeEvent(event, privateKeyBytes);
         
         try {
-            await pool?.querySync(RELAYS, {
-                kinds: [0],
-                authors: [pk],
-            });
-            const verifiedEvent = await pool?.verifyEvent(_signedEvent);
-            if (verifiedEvent) {
-                await pool?.publish(RELAYS, _signedEvent);
-
-                setKeyValue(nsec);
-                localStorage.setItem('privateKey', nsec);
-            }
-            else {
-                console.error("Event verification failed");
-                showCustomToast("Failed to save profile. Please try again.", "error");
-            }
+            await publishEvent(pool, _signedEvent);
+            safeSetItem('privateKey', nsec);
+            setKeyValue(nsec);
         } catch (error) {
             console.error("Error publishing event:", error);
             showCustomToast("Failed to save profile. Please try again.", "error");
@@ -188,14 +175,14 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
         }
     };
 
-    const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
-        if (file) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-                setProfilePicture(reader.result as string);
-            };
-            reader.readAsDataURL(file);
+        if (!file) return;
+        try {
+            setProfilePicture(await uploadFile(file));
+        } catch (error) {
+            console.error('Error uploading picture:', error);
+            showCustomToast("Failed to upload picture. Please try again.", "error");
         }
     };
 
@@ -215,7 +202,7 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
                 <meta name="twitter:card" content="summary_large_image" />
             </Helmet>
             <div>
-                <div className="pb-24 relative">
+                <div className="pb-[24px] relative">
                     <label htmlFor="npub" className="block mb-2 text-sm font-medium text-white">Public Key (npub): </label>
                     <div className="flex">
                         <input type="text" id="npub" 
@@ -239,7 +226,7 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
                         />
                     )}
                 </div>
-                <div className="pb-24 relative">
+                <div className="pb-[24px] relative">
                     <label htmlFor="nsec" className="block mb-2 text-sm font-medium text-white">Private Key (nsec): </label>
                     <div className="flex">
                         <input type={nostrExists && keyValue ? "password" : "text"} id="nsec" 
@@ -270,8 +257,8 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
                 </div>
                 {!localIsLoggedIn && keyValue === "" && (
                     <>
-                        <div className="pb-24 card p-8">
-                            <h3 className="text-lg font-medium text-white mb-32">Extra Information:</h3>
+                        <div className="pb-[24px] card p-8">
+                            <h3 className="text-lg font-medium text-white mb-[32px]">Extra Information:</h3>
                             <div className="mb-8">
                                 <label htmlFor="profileName" className="block mb-2 text-sm font-medium text-white">Name: </label>
                                 <input
@@ -282,7 +269,7 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
                                     onChange={(e) => setProfileName(e.target.value)}
                                 />
                             </div>
-                            <div className="mt-32">
+                            <div className="mt-[32px]">
                                 <label htmlFor="profilePicture" className="block mb-2 text-sm font-medium text-white">Picture: </label>
                                 <div className="flex items-center">
                                     <input
@@ -304,11 +291,11 @@ const GenerateKey: React.FC<GenerateKeyProps> = ({ setKeyValue, pool, nostrExist
                                     </span>
                                 </div>
                                 {profilePicture && (
-                                    <img src={profilePicture} alt="Profile" className="mt-2 w-80 h-80 object-cover rounded-full" />
+                                    <img src={profilePicture} alt="Profile" className="mt-2 w-[80px] h-[80px] object-cover rounded-full" />
                                 )}
                             </div>
                         </div>
-                        <div className="pb-24 pt-16">
+                        <div className="pb-[24px] pt-[16px]">
                             <button
                                 onClick={handleSignUp}
                                 className="btn-primary"

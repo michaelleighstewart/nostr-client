@@ -19,12 +19,41 @@ interface CachedCounts {
   timestamp: number;
 }
 
-function normalizeMetadata(raw: any): Metadata {
+/** localStorage throws when full; caching must never break the page. */
+export function safeSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    // Drop the rebuildable caches and try once more
+    localStorage.removeItem(METADATA_CACHE_KEY);
+    localStorage.removeItem(COUNTS_CACHE_KEY);
+    Object.keys(localStorage).filter(k => k.startsWith(NOTES_CACHE_KEY_PREFIX)).forEach(k => localStorage.removeItem(k));
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function readJson<T>(key: string, fallback: T): T {
+  try {
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeMetadata(raw: any): Metadata {
   return {
     name: raw.name || raw.display_name || raw.username || '',
     about: raw.about || '',
     picture: raw.picture || '',
     nip05: raw.nip05 || '',
+    lud16: raw.lud16 || '',
   };
 }
 
@@ -47,7 +76,7 @@ export function setMetadataToCache(pubkey: string, metadata: any): void {
     data: normalizeMetadata(metadata),
     timestamp: Date.now()
   };
-  localStorage.setItem(METADATA_CACHE_KEY, JSON.stringify(parsedCache));
+  safeSetItem(METADATA_CACHE_KEY, JSON.stringify(parsedCache));
 }
 
 function getNotesCacheKey(algoId: string | null): string {
@@ -57,7 +86,7 @@ function getNotesCacheKey(algoId: string | null): string {
 export function cacheNotes(notes: ExtendedEvent[], algoId: string | null): void {
   const currentTime = Date.now();
   const notesToCache = notes.filter(note => (currentTime - note.created_at * 1000) <= ONE_DAY);
-  localStorage.setItem(getNotesCacheKey(algoId), JSON.stringify(notesToCache));
+  safeSetItem(getNotesCacheKey(algoId), JSON.stringify(notesToCache));
 }
 
 export function getCachedNotes(algoId: string | null): ExtendedEvent[] {
@@ -82,7 +111,7 @@ export function clearCachedNotesOlderThanOneDay(algoId: string | null): void {
   const updatedNotes = cachedNotes.filter(note => (currentTime - note.created_at * 1000) <= ONE_DAY);
 
   if (updatedNotes.length < cachedNotes.length) {
-    localStorage.setItem(getNotesCacheKey(algoId), JSON.stringify(updatedNotes));
+    safeSetItem(getNotesCacheKey(algoId), JSON.stringify(updatedNotes));
   }
 }
 
@@ -105,22 +134,15 @@ export function setCachedCounts(noteId: string, counts: CachedCounts): void {
     ...counts,
     timestamp: Date.now()
   };
-  localStorage.setItem(COUNTS_CACHE_KEY, JSON.stringify(parsedCache));
+  safeSetItem(COUNTS_CACHE_KEY, JSON.stringify(parsedCache));
 }
 
 export function updateCachedCounts(noteId: string, newCounts: Partial<CachedCounts>): void {
   const cachedData = localStorage.getItem(COUNTS_CACHE_KEY);
   const parsedCache = cachedData ? JSON.parse(cachedData) : {};
-  const existingCounts = parsedCache[noteId] || { reactions: 0, reposts: 0, replies: 0, timestamp: Date.now() };
+  const existingCounts = parsedCache[noteId] || { reactions: 0, dislikes: 0, reposts: 0, replies: 0 };
 
-  // Update the counts based on the newCounts provided
-  parsedCache[noteId] = {
-    ...existingCounts,
-    reactions: existingCounts.reactions + (newCounts.reactions || 0),
-    dislikes: existingCounts.dislikes + (newCounts.dislikes || 0), // Add this line
-    reposts: existingCounts.reposts + (newCounts.reposts || 0),
-    replies: existingCounts.replies + (newCounts.replies || 0),
-    timestamp: Date.now()
-  };
-  localStorage.setItem(COUNTS_CACHE_KEY, JSON.stringify(parsedCache));
+  // Callers pass totals, not increments
+  parsedCache[noteId] = { ...existingCounts, ...newCounts, timestamp: Date.now() };
+  safeSetItem(COUNTS_CACHE_KEY, JSON.stringify(parsedCache));
 }

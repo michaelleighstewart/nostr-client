@@ -1,25 +1,21 @@
 const MAX_CONCURRENT_REQUESTS = 4; // Set the maximum number of concurrent requests
-const requestQueue: (() => Promise<any>)[] = [];
+const requestQueue: (() => Promise<void>)[] = [];
 let activeRequests = 0;
 
-const processQueue = async () => {
+const processQueue = () => {
   while (requestQueue.length > 0 && activeRequests < MAX_CONCURRENT_REQUESTS) {
-    const request = requestQueue.shift();
-    if (request) {
-      activeRequests++;
-      try {
-        await request();
-      } catch (error) {
-        console.error("Request failed:", error);
-      } finally {
-        activeRequests--;
-        processQueue(); // Process the next request in the queue
-      }
-    }
+    const request = requestQueue.shift()!;
+    activeRequests++;
+    request().finally(() => {
+      activeRequests--;
+      processQueue();
+    });
   }
 };
 
-export const throttleRequest = (request: () => Promise<any>) => {
-  requestQueue.push(request);
-  processQueue();
-};
+/** Resolves with the request's result once it has had its turn. */
+export const throttleRequest = <T>(request: () => Promise<T>): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    requestQueue.push(() => request().then(resolve, reject));
+    processQueue();
+  });

@@ -1,14 +1,15 @@
+import { fetchLatest, useRelaysReady } from '../utils/relayPool';
 import { useEffect, useState, useRef } from "react";
-import { SimplePool, getPublicKey, nip19 } from "nostr-tools";
+import { SimplePool, nip19 } from "nostr-tools";
 import { RELAYS } from "../utils/constants";
 import Loading from "./Loading";
 import { Link, useLocation } from "react-router-dom";
 import { UserCircleIcon, UserPlusIcon, UserMinusIcon } from '@heroicons/react/24/solid';
 import Ostrich from "./Ostrich";
-import { getUserPublicKey } from "../utils/profileUtils";
+import { loadMetadata } from '../utils/metadataLoader';
+import { getFollowedPubkeys, getUserPublicKey } from "../utils/profileUtils";
 import { handleFollowUnfollow } from "../utils/followUtils";
-import { API_URLS } from '../utils/apiConstants';
-import { bech32Decoder } from "../utils/helperFunctions";
+import { queueBatchJob } from '../utils/apiConstants';
 
 interface PeopleToFollowProps {
     keyValue: string;
@@ -48,14 +49,8 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
     const [modalImage, setModalImage] = useState<string | null>(null);
     const [touchStart, setTouchStart] = useState<number | null>(null);
     const [touchEnd, setTouchEnd] = useState<number | null>(null);
-    const [isPoolReady, setIsPoolReady] = useState(false);
+    const isPoolReady = useRelaysReady(props.pool);
 
-    useEffect(() => {
-        if (props.pool) {
-          const isReady = RELAYS.every(relay => props.pool?.ensureRelay(relay));
-          setIsPoolReady(isReady);
-        }
-      }, [props.pool]);
 
     useEffect(() => {
         const params = new URLSearchParams(location.search);
@@ -77,25 +72,8 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
         if (!poolRef.current) return;
         const pubkey = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
         
-        const followingListSubscription = poolRef.current.subscribeManyEose(
-            RELAYS,
-            [{ kinds: [3], authors: [pubkey] }],
-            {
-                onevent(event) {
-                    const following = event.tags
-                        .filter(tag => tag[0] === 'p')
-                        .map(tag => tag[1]);
-                    setFollowingList(following);
-                },
-                onclose() {
-                    setLoading(false);
-                }
-            }
-        );
-    
-        return () => {
-            followingListSubscription?.close();
-        };
+        setFollowingList(getFollowedPubkeys(await fetchLatest(poolRef.current, { kinds: [3], authors: [pubkey] })));
+        setLoading(false);
     }
 
     useEffect(() => { 
@@ -107,25 +85,11 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
             
             if (newAuthors.length === 0) return;
     
-            await props.pool!.subscribeManyEose(RELAYS,     
-                [{ kinds: [0], authors: newAuthors }],
-                {
-                    onevent(event) {
-                        const pubkey = event.pubkey;
-                        const eventMetadata = JSON.parse(event.content);
-                        setMetadata(prev => ({
-                            ...prev,
-                            [pubkey]: {
-                                name: eventMetadata.name || 'Unknown',
-                                picture: eventMetadata.picture
-                            }
-                        }));
-                    },
-                    onclose() {
-                        setLoading(false);
-                    }
-                }
-            );
+            const loaded = await loadMetadata(props.pool!, newAuthors);
+            setMetadata(prev => ({
+                ...prev,
+                ...Object.fromEntries(Object.entries(loaded).map(([pubkey, m]) => [pubkey, { name: m.name || 'Unknown', picture: m.picture }]))
+            }));
         };
     
         fetchMetadata();
@@ -184,10 +148,12 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
         poolRef.current = props.pool;
         keyValueRef.current = props.keyValue;
         const setupCleanup = setupFollowingList();
-        const fetchCleanup = fetchFollowingList();
+        fetchFollowingList().catch(error => {
+            console.error('Error loading follow list:', error);
+            setLoading(false);
+        });
         return () => {
             setupCleanup?.then(cleanup => cleanup?.());
-            fetchCleanup?.then(cleanup => cleanup?.());
         };
     }, [selectedHashtag, props.nostrExists]);
 
@@ -238,47 +204,22 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
     };    
 
     const handleFollow = async (person: Person) => {
-        if (!props.pool || !props.keyValue) return;
+        if (!props.pool) return;
         person.loadingFollowing = true;
         const success = await handleFollowUnfollow(props.pool, props.nostrExists ?? false, props.keyValue, person.npub, false, followingList);
         if (success) {
-            let pubkeyForBatch: string | null = null;
-            try {
-                if (props.nostrExists) {
-                    pubkeyForBatch = await (window as any).nostr.getPublicKey();
-                } else {
-                    pubkeyForBatch = getPublicKey(bech32Decoder('nsec', props.keyValue));
-                }
-            } catch (error) {
-                console.warn("Nostr extension error:", (error as Error).message);
-                pubkeyForBatch = getPublicKey(bech32Decoder('nsec', props.keyValue));
+            if (followingList.length === 0) {
+                setShowOstrich(true);
+                getUserPublicKey(props.nostrExists ?? false, props.keyValue)
+                    .then(npub => queueBatchJob('trending_topics_processor', { npub }));
             }
-            setFollowingList(prev => {
-                const newFollowingList = [...prev, nip19.decode(person.npub).data as string];
-                if (prev.length === 0 && newFollowingList.length === 1 && pubkeyForBatch) {
-                    setShowOstrich(true);
-                    // Call the batch-processor endpoint
-                    fetch(`${API_URLS.API_URL}batch-processor`, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({
-                            type: "trending_topics_processor",
-                            params: {
-                                npub: pubkeyForBatch
-                        }
-                    }),
-                }).catch(error => console.error('Error calling batch-processor:', error));
-            }
-            return newFollowingList;
-            });
+            setFollowingList(prev => [...prev, nip19.decode(person.npub).data as string]);
         }
         setPeopleToFollow(prev => prev.map(p => p.npub === person.npub ? { ...p, loadingFollowing: false } : p));
     };
     
     const handleUnfollow = async (person: Person) => {
-        if (!props.pool || !props.keyValue) return;
+        if (!props.pool) return;
         person.loadingFollowing = true;
         const success = await handleFollowUnfollow(props.pool, props.nostrExists ?? false,
             props.keyValue, person.npub, true, followingList
@@ -330,7 +271,7 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
     }
 
     return (
-        <div className="py-64 overflow-x-hidden">
+        <div className="py-[64px] overflow-x-hidden">
             <div className="flex flex-col items-center mb-8">
                 <div className="flex flex-wrap justify-center gap-2 mb-6 px-4">
                     {hashtags.map((hashtag) => (
@@ -339,25 +280,25 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
                             onClick={() => setSelectedHashtag(hashtag)}
                             className={`px-4 py-2 rounded text-sm ${
                                 selectedHashtag === hashtag
-                                    ? 'text-white'
-                                    : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                                    ? 'bg-violet-600 text-white'
+                                    : 'bg-[var(--color-bg-card)] text-gray-300 hover:text-white border border-[var(--color-border)]'
                             }`}
                         >
                             #{hashtag}
                         </button>
                     ))}
                 </div>
-                <form onSubmit={handleCustomHashtagSubmit} className="flex pb-32 w-full max-w-md px-4">
+                <form onSubmit={handleCustomHashtagSubmit} className="flex pb-[32px] w-full max-w-md px-4">
                     <input
                         type="text"
                         value={customHashtag}
                         onChange={(e) => setCustomHashtag(e.target.value)}
                         placeholder="Enter custom hashtag"
-                        className="px-4 py-2 flex-grow border rounded-l focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-black"
+                        className="input-field rounded-r-none flex-grow"
                     />
                     <button
                         type="submit"
-                        className="px-4 py-2 text-white rounded-r whitespace-nowrap"
+                        className="btn-primary rounded-l-none whitespace-nowrap"
                     >
                         Search
                     </button>
@@ -396,13 +337,13 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
                         >
                             {peopleToFollow.map((person, index) => (
                                 <div key={index} className="w-full flex-shrink-0 p-4">
-                                    <div className="flex items-center mb-4 pb-16">
+                                    <div className="flex items-center mb-4 pb-[16px]">
                                         <Link to={`/profile/${person.npub}`}>
                                             {person.picture ? (
                                                 <img 
                                                     src={person.picture} 
                                                     alt={`${person.name}'s profile`} 
-                                                    className="w-64 h-64 rounded-full object-cover mr-4"
+                                                    className="w-[64px] h-[64px] rounded-full object-cover mr-4"
                                                     onError={(e) => {
                                                         const target = e.target as HTMLImageElement;
                                                         target.onerror = null;
@@ -410,7 +351,7 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
                                                     }}
                                                 />
                                             ) : (
-                                                <UserCircleIcon className="w-64 h-64 text-gray-300 mr-4" />
+                                                <UserCircleIcon className="w-[64px] h-[64px] text-gray-300 mr-4" />
                                             )}
                                         </Link>
                                         <div className="flex-grow flex items-center justify-between">
@@ -420,7 +361,7 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
                                                 className={`px-6 py-3 rounded ${
                                                     followingList.includes(nip19.decode(person.npub).data as string)
                                                         ? 'bg-red-500 hover:bg-red-600 text-white'
-                                                        : 'text-white'
+                                                        : 'btn-primary'
                                                 }`}
                                             >
                                                 {followingList.includes(nip19.decode(person.npub).data as string) ? (

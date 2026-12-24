@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { SimplePool, nip19, nip04, finalizeEvent } from 'nostr-tools';
-import { bech32Decoder } from '../utils/helperFunctions';
+import { SimplePool } from 'nostr-tools';
+import { encryptMessage } from '../utils/messageUtils';
+import { publishEvent, signEvent, toPubkey } from '../utils/relayPool';
+import { loadMetadata } from '../utils/metadataLoader';
 import { showCustomToast } from './CustomToast';
-import { RELAYS } from '../utils/constants';
-import { getMetadataFromCache, setMetadataToCache } from '../utils/cachingUtils';
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/solid';
 
 interface NewMessageDialogProps {
@@ -37,35 +37,10 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
     if (!pool) return;
 
     try {
-      let pubkey = npub;
-      if (pubkey.startsWith("npub")) {
-        pubkey = nip19.decode(npub).data as string;
-      }
-
-      // Check cache first
-      const cachedMetadata = getMetadataFromCache(pubkey);
-      if (cachedMetadata) {
-        setRecipientInfo({
-          name: cachedMetadata.name || '',
-          picture: cachedMetadata.picture || '',
-        });
-        return;
-      }
-
-      const metadata = await pool.querySync(RELAYS, {
-        kinds: [0],
-        authors: [pubkey],
-      });
-
-      if (metadata && metadata.length > 0) {
-        const content = JSON.parse(metadata[0].content);
-        const userInfo = {
-          name: content.name || '',
-          picture: content.picture || '',
-        };
-        setMetadataToCache(pubkey, userInfo);
-        setRecipientInfo(userInfo);
-      }
+      const pubkey = toPubkey(npub);
+      if (!pubkey) return;
+      const metadata = (await loadMetadata(pool, [pubkey]))[pubkey];
+      setRecipientInfo(metadata ? { name: metadata.name || '', picture: metadata.picture || '' } : null);
     } catch (error) {
       console.error('Error fetching user metadata:', error);
     }
@@ -87,43 +62,18 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
     setIsSending(true);
 
     try {
-      const recipientPubkey = nip19.decode(recipientNpub).data as string;
-      let userPubkey: string;
-      let encryptedContent: string;
-
-      if (nostrExists) {
-        try {
-          userPubkey = await (window as any).nostr.getPublicKey();
-          encryptedContent = await (window as any).nostr.nip04.encrypt(recipientPubkey, messageContent);
-        } catch (error) {
-          console.warn("Nostr extension error:", (error as Error).message);
-          const skDecoded = bech32Decoder('nsec', keyValue);
-          userPubkey = skDecoded.toString('hex');
-          encryptedContent = await nip04.encrypt(userPubkey, recipientPubkey, messageContent);
-        }
-      } else {
-        const skDecoded = bech32Decoder('nsec', keyValue);
-        userPubkey = skDecoded.toString('hex');
-        encryptedContent = await nip04.encrypt(userPubkey, recipientPubkey, messageContent);
+      const recipientPubkey = toPubkey(recipientNpub.trim());
+      if (!recipientPubkey) {
+        showCustomToast("That isn't a valid npub", "error");
+        return;
       }
-
-      let event = {
+      const encryptedContent = await encryptMessage(recipientPubkey, messageContent, nostrExists, keyValue);
+      await publishEvent(pool, await signEvent({
         kind: 4,
-        pubkey: userPubkey,
         created_at: Math.floor(Date.now() / 1000),
         tags: [['p', recipientPubkey]],
         content: encryptedContent,
-      };
-
-      if (nostrExists) {
-        await (window as any).nostr.signEvent(event).then(async (eventToSend: any) => {
-          await pool?.publish(RELAYS, eventToSend);
-        });
-      } else {
-        let skDecoded = bech32Decoder('nsec', keyValue);
-        let eventFinal = finalizeEvent(event, skDecoded);
-        await pool?.publish(RELAYS, eventFinal);
-      }
+      }, nostrExists, keyValue));
 
       showCustomToast("Message sent successfully!", "success");
       onClose();
@@ -150,16 +100,16 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mt-3 text-center">
-          <ChatBubbleLeftRightIcon className="mx-auto h-64 w-64 text-violet-600" />
+          <ChatBubbleLeftRightIcon className="mx-auto h-[64px] w-[64px] text-violet-600" />
           <div className="mt-2 px-7 py-3">
             {initialRecipientNpub ? (
               recipientInfo && (
-                <div className="mt-2 flex items-center justify-center pb-32">
+                <div className="mt-2 flex items-center justify-center pb-[32px]">
                   {recipientInfo.picture && (
                     <img
                       src={recipientInfo.picture}
                       alt={recipientInfo.name || "Recipient"}
-                      className="w-64 h-64 rounded-full object-cover mr-2"
+                      className="w-[64px] h-[64px] rounded-full object-cover mr-2"
                     />
                   )}
                   <span className="text-white">{recipientInfo.name || "Unknown"}</span>

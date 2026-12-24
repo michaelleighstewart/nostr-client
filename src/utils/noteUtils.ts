@@ -1,71 +1,15 @@
 import { SimplePool, Event } from "nostr-tools";
 import { RELAYS } from "./constants";
 import { ExtendedEvent, Metadata, Reaction } from "./interfaces";
-import { getMetadataFromCache, setCachedCounts, setMetadataToCache } from "./cachingUtils";
+import { setCachedCounts } from "./cachingUtils";
+import { loadMetadata } from "./metadataLoader";
+import { fetchLatest } from "./relayPool";
 import { throttleRequest } from './throttle';
 
 export const fetchMetadataAlt = async (pool: SimplePool, events: ExtendedEvent[], 
     repostEvents: ExtendedEvent[],
     replyEvents: ExtendedEvent[]) => {
-    const eventsToProcess = events;
-    const pubkeysToFetch = new Set(eventsToProcess.map(event => event.pubkey));
-    
-    // Add repost and reply pubkeys to the set
-    repostEvents.forEach(event => pubkeysToFetch.add(event.pubkey));
-    replyEvents.forEach(event => pubkeysToFetch.add(event.pubkey));
-
-    // Check cache first
-    const cachedMetadata: Record<string, Metadata> = {};
-    const pubkeysToFetchFromNetwork: string[] = [];
-
-    pubkeysToFetch.forEach(pubkey => {
-        const cachedData = getMetadataFromCache(pubkey);
-        if (cachedData) {
-            cachedMetadata[pubkey] = cachedData;
-        } else {
-            pubkeysToFetchFromNetwork.push(pubkey);
-        }
-    });
-
-    let allNewMetadata: Record<string, Metadata> = {...cachedMetadata};
-
-    // Fetch all metadata in one connection if there are keys to fetch
-    if (pubkeysToFetchFromNetwork.length > 0) {
-        return new Promise<Record<string, Metadata>>((resolve) => {
-            const sub = pool?.subscribeManyEose(
-                RELAYS,
-                [{
-                    kinds: [0],
-                    authors: pubkeysToFetchFromNetwork
-                }],
-                {
-                    onevent(event) {
-                        if (event.kind === 0) {
-                            try {
-                                const parsed = JSON.parse(event.content);
-                                const metadata: Metadata = {
-                                    name: parsed.name || parsed.display_name || parsed.username || '',
-                                    about: parsed.about || '',
-                                    picture: parsed.picture || '',
-                                    nip05: parsed.nip05 || '',
-                                };
-                                allNewMetadata[event.pubkey] = metadata;
-                                setMetadataToCache(event.pubkey, metadata);
-                            } catch (error) {
-                                console.error("Error parsing metadata:", error);
-                            }
-                        }
-                    },
-                    onclose() {
-                        sub?.close();
-                        resolve(allNewMetadata);
-                    }
-                }
-            );
-        });
-    }
-
-    return allNewMetadata;
+    return loadMetadata(pool, [...events, ...repostEvents, ...replyEvents].map(event => event.pubkey));
 }
 
 export const fetchReactionsAndRepliesAlt = async (pool: SimplePool, events: ExtendedEvent[], 
@@ -112,7 +56,8 @@ export const fetchReactionsAndRepliesAlt = async (pool: SimplePool, events: Exte
             }],
             {
                 onevent(event) {
-                    const postId = event.tags.find(tag => tag[0] === 'e')?.[1];
+                    // The first e tag is often the thread root, which may not be a note we asked about
+                    const postId = event.tags.find(tag => tag[0] === 'e' && allIds.includes(tag[1]))?.[1];
                     if (!postId) return;
 
                     switch (event.kind) {
@@ -198,19 +143,7 @@ export const fetchMetadataReactionsAndReplies = async (pool: SimplePool, events:
         }
     }
     repostPubkeysToFetch.forEach(pubkey => pubkeysToFetch.add(pubkey));
-    const cachedMetadata: Record<string, Metadata> = {};
-    const pubkeysToFetchFromNetwork: string[] = [];
-
-    pubkeysToFetch.forEach(pubkey => {
-        const cachedData = getMetadataFromCache(pubkey);
-        if (cachedData) {
-            cachedMetadata[pubkey] = cachedData;
-        } else {
-            pubkeysToFetchFromNetwork.push(pubkey);
-        }
-    });
-
-    setMetadata(prevMetadata => ({...prevMetadata, ...cachedMetadata}));
+    loadMetadata(pool, [...pubkeysToFetch]).then(loaded => setMetadata(prev => ({...prev, ...loaded})));
 
     let sub: any;
 
@@ -220,7 +153,6 @@ export const fetchMetadataReactionsAndReplies = async (pool: SimplePool, events:
         }
     };
 
-    let allNewMetadata: Record<string, Metadata> = {...cachedMetadata};
     let allNewReactions: Record<string, Reaction[]> = {};
     let allNewReplies: Record<string, ExtendedEvent[]> = {};
     let allNewReposts: Record<string, ExtendedEvent[]> = {};
@@ -232,31 +164,18 @@ export const fetchMetadataReactionsAndReplies = async (pool: SimplePool, events:
     });
 
     //this function needs to be fixed - michael
-    const fetchData = async (ids: string[], pubkeys: string[]) => {
+    const fetchData = async (ids: string[]) => {
         return new Promise<void>((resolve) => {
             const sub = pool?.subscribeManyEose(
                 RELAYS,
                 [
-                    { kinds: [0], authors: pubkeys },
                     { kinds: [7], '#e': ids },
                     { kinds: [1], '#e': ids },
                     { kinds: [6], '#e': ids }
                 ],
                 {
                     onevent(event: Event) {
-                        if (event.kind === 0) {
-                            try {
-                                const parsed = JSON.parse(event.content);
-                                const metadata: Metadata = {
-                                    name: parsed.name || parsed.display_name || parsed.username || '',
-                                    about: parsed.about || '',
-                                    picture: parsed.picture || '',
-                                    nip05: parsed.nip05 || '',
-                                };
-                                allNewMetadata[event.pubkey] = metadata;
-                                setMetadataToCache(event.pubkey, metadata);
-                            } catch {}
-                        } else if (event.kind === 7) {
+                        if (event.kind === 7) {
                             const postId = event.tags.find(tag => tag[0] === 'e')?.[1];
                             if (postId) {
                                 const newReaction: Reaction = {
@@ -322,18 +241,17 @@ export const fetchMetadataReactionsAndReplies = async (pool: SimplePool, events:
     };
 
     // Fetch data for original posts
-    await throttleRequest(() => fetchData(postsToFetch, Array.from(pubkeysToFetchFromNetwork)));
+    await throttleRequest(() => fetchData(postsToFetch));
     
     if (repostsToFetch.length > 0) {
-        await throttleRequest(() => fetchData(repostsToFetch, repostPubkeysToFetch));
+        await throttleRequest(() => fetchData(repostsToFetch));
     }  
 
     if (replyIdsToFetch.length > 0) {
-        await throttleRequest(() => fetchData(replyIdsToFetch, replyPubkeysToFetch));
+        await throttleRequest(() => fetchData(replyIdsToFetch));
     }
 
     // Update all states at once
-    setMetadata(prevMetadata => ({...prevMetadata, ...allNewMetadata}));
     setReactions(prevReactions => {
         const updatedReactions = {...prevReactions};
         for (const [eventId, reactions] of Object.entries(allNewReactions)) {
@@ -365,6 +283,20 @@ export const fetchMetadataReactionsAndReplies = async (pool: SimplePool, events:
         cleanup();
     };
 }
+
+const AUTHORS_PER_REQUEST = 200;
+
+/** Bots post JSON and encoded blobs as ordinary notes, which floods the public feed. */
+export const isMachineData = (content: string) => {
+    const text = content.trim();
+    if (/^[[{]/.test(text)) {
+        try {
+            JSON.parse(text);
+            return true;
+        } catch { /* just text that starts with a bracket */ }
+    }
+    return text.length > 100 && !/\s/.test(text) && /^[\w+/=:.-]+$/.test(text) && !/^https?:/.test(text);
+};
 
 export const fetchData = async (pool: SimplePool | null, _since: number, append: boolean = false, _until: number = 0,
     isLoggedIn: boolean, _nostrExists: boolean | null, _keyValue: string | null,
@@ -402,8 +334,8 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
             return chunks;
         };
 
-        const authorChunks = filter.authors && filter.authors.length > 50
-            ? chunkArray(filter.authors, 50)
+        const authorChunks = filter.authors && filter.authors.length > AUTHORS_PER_REQUEST
+            ? chunkArray(filter.authors, AUTHORS_PER_REQUEST)
             : [filter.authors];
 
             const resolvedEventsCache = new Map<string, ExtendedEvent>();
@@ -467,12 +399,16 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                 }
             };
             
-            const handleKind6Event = (event: Event, extendedEventToAdd: ExtendedEvent, callEventReceived: boolean) => {
+            const handleKind6Event = async (event: Event, extendedEventToAdd: ExtendedEvent, callEventReceived: boolean) => {
                 if (!events.some(e => e.id === event.id)) {
                     const repostedId = event.tags.find(tag => tag[0] === 'e')?.[1];
                     if (repostedId) {
                         try {
-                            const repostedContent = JSON.parse(event.content);
+                            // Many clients leave the content empty and rely on the e tag
+                            const repostedContent = event.content
+                                ? JSON.parse(event.content)
+                                : pool && await fetchLatest(pool, { ids: [repostedId] });
+                            if (!repostedContent?.pubkey) return;
                             const repostedEvent: ExtendedEvent = {
                                 ...event,
                                 id: repostedContent.id,
@@ -528,6 +464,7 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                 }
             };
 
+            const pendingEvents: Promise<void>[] = [];
             let newLastFetchedTimestamp = Infinity;
             let newDeletedNoteIds = new Set<string>();
 
@@ -536,6 +473,9 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                     return;
                 }
                 if (fetchedEvents.length >= 10 && !callEventReceieved) {
+                    return;
+                }
+                if (event.kind === 1 && isMachineData(event.content)) {
                     return;
                 }
                 let extendedEventToAdd: ExtendedEvent = {
@@ -551,14 +491,14 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                     setInitialLoadComplete(true);
                 }
                 if (event.kind === 1) {
-                    handleKind1Event(event, extendedEventToAdd, callEventReceieved);
+                    pendingEvents.push(handleKind1Event(event, extendedEventToAdd, callEventReceieved));
                 } else if (event.kind === 5) {
                     const deletedIds = event.tags
                         .filter(tag => tag[0] === 'e')
                         .map(tag => tag[1]);
                     deletedIds.forEach(id => newDeletedNoteIds.add(id));
                 } else if (event.kind === 6) {
-                    handleKind6Event(event, extendedEventToAdd, callEventReceieved);
+                    pendingEvents.push(handleKind6Event(event, extendedEventToAdd, callEventReceieved));
                 }
     
                 if (!initialEventsReceived && fetchedEvents.length >= 10 && !callEventReceieved) {
@@ -591,10 +531,9 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
             });
         };
 
-        // Process each chunk of authors
-        for (const chunk of authorChunks) {
-            await createSubscription(chunk);
-        }
+        await Promise.all(authorChunks.map(createSubscription));
+        // Replies and reposts look up the note they refer to, so wait for those too
+        await Promise.all(pendingEvents);
 
         // Batch update states
         setLastFetchedTimestamp(newLastFetchedTimestamp);

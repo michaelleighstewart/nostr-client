@@ -1,9 +1,10 @@
+import { useRelaysReady } from '../utils/relayPool';
 import '../App.css';
 import { nip19, SimplePool } from "nostr-tools";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import NotesList from "./NotesList";
 import { useDebounce } from "use-debounce";
-import { getBase64, sendMessage } from "../utils/helperFunctions";
+import { uploadFile, sendMessage } from "../utils/helperFunctions";
 import { ExtendedEvent, Metadata, User } from "../utils/interfaces";
 import Loading from "./Loading";
 import { fetchUserMetadata, getFollowing, getUserPublicKey } from "../utils/profileUtils";
@@ -13,13 +14,11 @@ import { showCustomToast } from "./CustomToast";
 import { PhotoIcon, VideoCameraIcon } from '@heroicons/react/24/solid';
 import NoteCard from "./NoteCard";
 import { Helmet } from 'react-helmet-async';
-import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache, setMetadataToCache } from '../utils/cachingUtils';
-import { RELAYS } from '../utils/constants';
+import { cacheNotes, clearCachedNotesOlderThanOneDay, getMetadataFromCache } from '../utils/cachingUtils';
 import { debounce } from 'lodash';
-import { API_URLS } from '../utils/apiConstants';
+import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
 import { constructFilterFromBYOAlgo } from '../utils/algoUtils';
-import { createAuthHeader } from '../utils/authUtils';
-import { bech32 } from 'bech32';
+import { loadMetadata } from '../utils/metadataLoader';
 
 interface HomeProps {
   keyValue: string;
@@ -51,13 +50,13 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const [followers, setFollowers] = useState<string[]>([]);
     const [_hasNotes, setHasNotes] = useState(false);
-    const [byoAlgo, setByoAlgo] = useState<any[]>([]);
-    const [selectedAlgorithm, setSelectedAlgorithm] = useState<any | null>(null);
+    const [byoAlgo, setByoAlgo] = useState<AlgorithmSettings[]>([]);
+    const [selectedAlgorithm, setSelectedAlgorithm] = useState<AlgorithmSettings | null>(null);
     const isLoggedIn = useMemo(() => props.nostrExists || !!props.keyValue, [props.nostrExists, props.keyValue]);
-    const keyValueRef = useRef<string | null>(null);
+    const keyValueRef = useRef<string | null>(props.keyValue);
     const [followingStructure, setFollowingStructure] = useState<any>(null);
     const initialLoadRef = useRef(false);
-    const [isPoolReady, setIsPoolReady] = useState(false);
+    const isPoolReady = useRelaysReady(props.pool);
 
     const hasFetchedRef = useRef(false);
 
@@ -74,22 +73,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
         setMetadata(prev => ({...prev, ...cachedKeys}));
       }
       if (uncached.length > 0) {
-        const sub = props.pool.subscribeManyEose(RELAYS, [{kinds: [0], authors: [...new Set(uncached)]}], {
-          onevent(event) {
-            try {
-              const parsed = JSON.parse(event.content);
-              const m: Metadata = {
-                name: parsed.name || parsed.display_name || parsed.username,
-                about: parsed.about,
-                picture: parsed.picture,
-                nip05: parsed.nip05,
-              };
-              setMetadata(prev => ({...prev, [event.pubkey]: m}));
-              if (isLoggedIn) setMetadataToCache(event.pubkey, m);
-            } catch {}
-          },
-          onclose() { sub?.close(); }
-        });
+        loadMetadata(props.pool, uncached).then(loaded => setMetadata(prev => ({...prev, ...loaded})));
       }
     }, [props.pool, isLoggedIn]);
 
@@ -146,102 +130,29 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
   }, [props.pool, isLoggedIn, batchFetchMetadata]);
 
 
-    const fetchFollowingAndData = useCallback(async () => {
-      if (!props.pool || initialLoadComplete || !isPoolReady) return;
+    const fetchFollowingAndData = useCallback(async (algorithm?: AlgorithmSettings) => {
+      if (!props.pool || !isPoolReady) return;
       setLoading(true);
-      let algoSelected = null;
-      if (keyValueRef.current) {
-        const pk = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
-        setUserPublicKey(pk);
-        try {
-          const authHeader = await createAuthHeader('GET', '/byo-algo', props.nostrExists ?? false, keyValueRef.current);
-          const response = await fetch(`${API_URLS.API_URL}byo-algo?userId=${pk}`,
-            {
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + authHeader,
-              },
-            }
-          );
-          if (response.ok) {
-            const data = await response.json();
-            setByoAlgo(data.algos);
-            if (selectedAlgorithm === null) {
-              setSelectedAlgorithm(data.algos[0]);
-              algoSelected = data.algos[0];
-            }
-          }
-        } catch (error) {
-          console.error("Error fetching BYO algorithms:", error);
-        }
-      }
 
         try {
           let newFollowing: string[] = [];
+          let activeAlgorithm: AlgorithmSettings | null = algorithm ?? selectedAlgorithm;
           if (isLoggedIn) {
-          const pk = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
-          try {
-            const npubWords = bech32.toWords(new Uint8Array(pk.match(/.{1,2}/g)!.map(byte => parseInt(byte, 16))));
-            const npubEncoded = bech32.encode('npub', npubWords);
-            let degrees = 1;
-            if (selectedAlgorithm) {
-              degrees = selectedAlgorithm.byoDegrees;
-            }
-            else {
-              if (algoSelected) {
-                degrees = algoSelected.byoDegrees;
-              }
-            }
-            const followingAPI = await fetch(`${API_URLS.API_URL}social-graph?npub=${npubEncoded}&degrees=${degrees}`);
-            if (followingAPI.ok) {
-              const apiData = await followingAPI.json();
-              if (apiData && apiData.follows && apiData.follows.length > 0) {
-                const metadataToCache: Record<string, Metadata> = {};
-                apiData.follows.forEach((follow: any) => {
-                  metadataToCache[follow.pubkey] = {
-                    name: follow.name,
-                    picture: follow.picture,
-                    about: follow.about
-                  };
-                });
-                metadataToCache[pk] = {
-                  name: apiData.user.name,
-                  picture: apiData.user.picture,
-                  about: apiData.user.about
-                };
-                Object.entries(metadataToCache).forEach(([pubkey, metadata]) => {
-                  setMetadataToCache(pubkey, metadata);
-                });
-                newFollowing = apiData.follows.map((follow: any) => follow.pubkey);
-              }
-              else {
-                newFollowing = await getFollowing(props.pool, isLoggedIn, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
-              }
-            }
-            else {
-              newFollowing = await getFollowing(props.pool, isLoggedIn, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
-            }
+            const pk = await getUserPublicKey(props.nostrExists ?? false, keyValueRef.current);
+            setUserPublicKey(pk);
+            const algorithms = getAlgorithms(pk);
+            setByoAlgo(algorithms);
+            activeAlgorithm ??= algorithms[0] ?? null;
+            setSelectedAlgorithm(activeAlgorithm);
+            newFollowing = await getFollowing(props.pool, true, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
+            setFollowers(newFollowing);
           }
-          catch (error) {
-            console.warn("Social graph API unavailable, falling back to relay data:", error);
-            newFollowing = await getFollowing(props.pool, isLoggedIn, props.nostrExists ?? false, keyValueRef.current, setUserPublicKey, null);
-          }
-          try {
-            if (keyValueRef.current) {
-              if (!newFollowing.includes(pk)) newFollowing.push(pk);
-            }
-          } catch (error) {
-            console.warn("Error adding own pubkey to following list:", error);
-          }
-          setFollowers(newFollowing);
-        }
-          
-    
+
           const timeRanges = [
             { name: '1 hour', start: 0, end: 3600 },
             { name: '6 hours', start: 3600, end: 21600 },
             { name: '24 hours', start: 21600, end: 86400 },
-            //{ name: '1 week', start: 86400, end: 604800 }
+            { name: '1 week', start: 86400, end: 604800 }
           ];
           
           let allFetchedEvents: ExtendedEvent[] = [];
@@ -252,12 +163,12 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
             const since = now - range.end;
             const until = now - range.start;
             let filterObj = isLoggedIn
-              ? await constructFilterFromBYOAlgo(selectedAlgorithm ?? algoSelected, newFollowing, since, until, props.pool)
+              ? await constructFilterFromBYOAlgo(activeAlgorithm, newFollowing, since, until, props.pool)
               : { filter: {kinds: [1], limit: 5, since: since, until: until}, followingStructure: [] };
             setFollowingStructure(filterObj.followingStructure);
             const newEvents = await fetchData(props.pool, since, false, until, isLoggedIn, props.nostrExists ?? false, keyValueRef.current,
               setLoading, setLoadingMore, setError, () => {}, streamedEvents, repostEvents, replyEvents, setLastFetchedTimestamp, setDeletedNoteIds, 
-              setUserPublicKey, setInitialLoadComplete, filterObj.filter, handleEventReceived, selectedAlgorithm ?? algoSelected, range.name === '1 hour');
+              setUserPublicKey, setInitialLoadComplete, filterObj.filter, handleEventReceived, activeAlgorithm, range.name === '1 hour');
             allFetchedEvents.push(...(newEvents ?? []));
             //if (allFetchedEvents.length >= 5) break;
               setStreamedEvents(prevEvents => {
@@ -314,12 +225,13 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           setInitialLoadComplete(true);
         } catch (error) {
           console.error("Error fetching data:", error);
+          setError("Couldn't load your feed. Please refresh to try again.");
         } finally {
           setLoading(false);
         }
     }, [props.pool,
       isPoolReady,
-      initialLoadComplete,
+      isLoggedIn,
       props.nostrExists,
       selectedAlgorithm]);
 
@@ -333,13 +245,6 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
       }
     }, [props.keyValue]);
 
-    useEffect(() => {
-      if (props.pool) {
-        Promise.all(RELAYS.map(relay => props.pool!.ensureRelay(relay)))
-          .then(() => setIsPoolReady(true))
-          .catch((err) => console.error("Error connecting to relays:", err));
-      }
-    }, [props.pool]);
 
     useEffect(() => {
       if (
@@ -370,13 +275,12 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
         { name: '1 hour', start: 0, end: 3600 },
         { name: '6 hours', start: 3600, end: 21600 },
         { name: '24 hours', start: 21600, end: 86400 },
-        //{ name: '1 week', start: 86400, end: 604800 }
+        { name: '1 week', start: 86400, end: 604800 }
       ];
       
       let allFetchedEvents: ExtendedEvent[] = [];
       const oldestTimestamp = Math.min(...streamedEvents.map(e => e.created_at));
       const seenEventIds = new Set(streamedEvents.map(e => e.id));
-      let allInFirstHour = false;
       for (const range of timeRanges) {
         if (allFetchedEvents.length >= 5) break;
         const since = oldestTimestamp - range.end;
@@ -397,11 +301,10 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           setInitialLoadComplete, filter, handleNewEvent, selectedAlgorithm, true);
         
         allFetchedEvents.push(...newEvents);
-        if (allFetchedEvents.length >= 5 && range.name === '1 hour') allInFirstHour = true;
         if (allFetchedEvents.length >= 5) break;
       }
     
-      if (allFetchedEvents.length > 0 && !allInFirstHour) {
+      if (allFetchedEvents.length > 0) {
         const newLastFetchedTimestamp = Math.min(...allFetchedEvents.map(event => event.created_at));
         setLastFetchedTimestamp(newLastFetchedTimestamp);
         
@@ -444,11 +347,11 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
           showCustomToast("Posted note successfully!");
           await fetchFollowingAndData();
         } else {
-          showCustomToast("Failed to send post. Please try again.");
+          showCustomToast("Failed to send post. Please try again.", "error");
         }
       } catch (error) {
         console.error("Error sending message:", error);
-        showCustomToast("An error occurred. Please try again.");
+        showCustomToast("An error occurred. Please try again.", "error");
       } finally {
         setPosting(false);
       }
@@ -460,24 +363,11 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
 
       setUploadingImage(true);
       try {
-        const base64File = await getBase64(file);
-        const contentType = file.type;
-
-        const response = await fetch(API_URLS.FILE_UPLOAD, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ file: base64File, contentType })
-        });
-
-        const data = await response.json();
-        const imageUrl = JSON.parse(data.body).url;
-
+        const imageUrl = await uploadFile(file);
         setMessage(prevMessage => prevMessage + ' ' + imageUrl);
       } catch (error) {
         console.error('Error uploading image:', error);
-        showCustomToast("Failed to upload image. Please try again.");
+        showCustomToast("Failed to upload image. Please try again.", "error");
       } finally {
         setUploadingImage(false);
       }
@@ -489,24 +379,11 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
 
       setUploadingVideo(true);
       try {
-        const base64File = await getBase64(file);
-        const contentType = file.type;
-
-        const response = await fetch(API_URLS.FILE_UPLOAD, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ file: base64File, contentType })
-        });
-
-        const data = await response.json();
-        const videoUrl = JSON.parse(data.body).url;
-
+        const videoUrl = await uploadFile(file);
         setMessage(prevMessage => prevMessage + ' ' + videoUrl);
       } catch (error) {
         console.error('Error uploading video:', error);
-        showCustomToast("Failed to upload video. Please try again.");
+        showCustomToast("Failed to upload video. Please try again.", "error");
       } finally {
         setUploadingVideo(false);
       }
@@ -672,6 +549,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
                       setSelectedAlgorithm(algo);
                       setStreamedEvents([]);
                       setLastFetchedTimestamp(Math.floor(Date.now() / 1000));
+                      fetchFollowingAndData(algo);
                     }}
                     className={`px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
                       selectedAlgorithm?.algoId === algo.algoId
