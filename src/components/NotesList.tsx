@@ -30,15 +30,8 @@ const NotesList = React.memo(({ notes, metadata, pool, nostrExists, keyValue, in
 
     useEffect(() => {
         const timer = setTimeout(() => {
-            if (isLoggedIn) {
-                setVisibleNotes(notes);
-            } else {
-                setVisibleNotes(prevNotes => {
-                    const newNotes = notes.slice(0, 10);
-                    const addedNotes = newNotes.filter(note => !prevNotes.some(prevNote => prevNote.id === note.id));
-                    return [...addedNotes, ...prevNotes].slice(0, 10);
-                });
-            }
+            // Notes arrive sorted, newest first
+            setVisibleNotes(isLoggedIn ? notes : notes.slice(0, 10));
         }, 100);
         return () => clearTimeout(timer);
     }, [notes, isLoggedIn, keyValue, nostrExists]);
