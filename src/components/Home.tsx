@@ -19,6 +19,7 @@ import { debounce } from 'lodash';
 import { AlgorithmSettings, getAlgorithms } from '../utils/algoStorage';
 import { constructFilterFromBYOAlgo } from '../utils/algoUtils';
 import { loadMetadata } from '../utils/metadataLoader';
+import { getPublicFeedAuthors } from '../utils/publicFeed';
 
 interface HomeProps {
   keyValue: string;
@@ -148,6 +149,8 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
             setFollowers(newFollowing);
           }
 
+          const publicAuthors = isLoggedIn ? [] : await getPublicFeedAuthors(props.pool);
+
           const timeRanges = [
             { name: '1 hour', start: 0, end: 3600 },
             { name: '6 hours', start: 3600, end: 21600 },
@@ -164,7 +167,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
             const until = now - range.start;
             let filterObj = isLoggedIn
               ? await constructFilterFromBYOAlgo(activeAlgorithm, newFollowing, since, until, props.pool)
-              : { filter: {kinds: [1], limit: 5, since: since, until: until}, followingStructure: [] };
+              : { filter: {kinds: [1], authors: publicAuthors, limit: 5, since: since, until: until}, followingStructure: [] };
             setFollowingStructure(filterObj.followingStructure);
             const newEvents = await fetchData(props.pool, since, false, until, isLoggedIn, props.nostrExists ?? false, keyValueRef.current,
               setLoading, setLoadingMore, setError, () => {}, streamedEvents, repostEvents, replyEvents, setLastFetchedTimestamp, setDeletedNoteIds, 
@@ -278,6 +281,7 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
         { name: '1 week', start: 86400, end: 604800 }
       ];
       
+      const authors = isLoggedIn ? followers : await getPublicFeedAuthors(props.pool);
       let allFetchedEvents: ExtendedEvent[] = [];
       const oldestTimestamp = Math.min(...streamedEvents.map(e => e.created_at));
       const seenEventIds = new Set(streamedEvents.map(e => e.id));
@@ -286,8 +290,8 @@ const Home : React.FC<HomeProps> = (props: HomeProps) => {
         const since = oldestTimestamp - range.end;
         const until = oldestTimestamp - range.start;
         let filter = isLoggedIn
-          ? { kinds: [1, 5, 6], since: since, until: until, authors: followers, limit: (range.name === '1 hour' ? 10 : 5) }
-          : { kinds: [1, 5, 6], since: since, until: until, limit: 5 };
+          ? { kinds: [1, 5, 6], since: since, until: until, authors, limit: (range.name === '1 hour' ? 10 : 5) }
+          : { kinds: [1, 5, 6], since: since, until: until, authors, limit: 5 };
       
         const newEvents: ExtendedEvent[] = [];
         const handleNewEvent = (event: ExtendedEvent) => {
