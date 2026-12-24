@@ -1,5 +1,4 @@
-import { SimplePool, nip19 } from "nostr-tools";
-import { queueBatchJob } from "./apiConstants";
+import { SimplePool } from "nostr-tools";
 import { readJson, safeSetItem } from "./cachingUtils";
 import { RELAYS } from "./constants";
 import { getUserPublicKey } from "./profileUtils";
@@ -62,12 +61,6 @@ export const handleFollowUnfollow = async (
       safeSetItem(backupKey(userPubkey), JSON.stringify({
         created_at: signedEvent.created_at, tags: signedEvent.tags, content: signedEvent.content
       }));
-
-      queueBatchJob('social_graph_processor', {
-        npub: nip19.npubEncode(userPubkey),
-        [isFollowing ? 'to_remove' : 'to_create']: nip19.npubEncode(target),
-        fill_missing: false
-      });
 
       showCustomToast(`Successfully ${isFollowing ? 'unfollowed' : 'followed'} user!`);
       return true;

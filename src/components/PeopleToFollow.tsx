@@ -9,7 +9,6 @@ import Ostrich from "./Ostrich";
 import { loadMetadata } from '../utils/metadataLoader';
 import { getFollowedPubkeys, getUserPublicKey } from "../utils/profileUtils";
 import { handleFollowUnfollow } from "../utils/followUtils";
-import { queueBatchJob } from '../utils/apiConstants';
 
 interface PeopleToFollowProps {
     keyValue: string;
@@ -210,8 +209,6 @@ const PeopleToFollow : React.FC<PeopleToFollowProps> = (props: PeopleToFollowPro
         if (success) {
             if (followingList.length === 0) {
                 setShowOstrich(true);
-                getUserPublicKey(props.nostrExists ?? false, props.keyValue)
-                    .then(npub => queueBatchJob('trending_topics_processor', { npub }));
             }
             setFollowingList(prev => [...prev, nip19.decode(person.npub).data as string]);
         }

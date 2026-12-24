@@ -4,6 +4,7 @@ import { ExtendedEvent, Metadata, Reaction } from "./interfaces";
 import { setCachedCounts } from "./cachingUtils";
 import { loadMetadata } from "./metadataLoader";
 import { fetchLatest } from "./relayPool";
+import { isReply } from "./algoUtils";
 import { throttleRequest } from './throttle';
 
 export const fetchMetadataAlt = async (pool: SimplePool, events: ExtendedEvent[], 
@@ -341,6 +342,7 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
             const resolvedEventsCache = new Map<string, ExtendedEvent>();
 
             const handleKind1Event = async (event: Event, extendedEventToAdd: ExtendedEvent, callEventReceived: boolean) => {
+                if (selectedAlgorithm && !(isReply(event.tags) ? selectedAlgorithm.byoReplies : selectedAlgorithm.byoPosts)) return;
                 const rootTag = event.tags.find(tag => tag[0] === 'e' && tag[3] === 'root');
                 const replyTag = event.tags.find(tag => tag[0] === 'e' && tag[3] === 'reply');
 
@@ -372,30 +374,10 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                   rootEvent: rootEvent
                 };
                 extendedEventToAdd = extendedEvent;
-                if (selectedAlgorithm) {
-                  if (rootEvent || replyEvent) {
-                    if (selectedAlgorithm.byoReplies) {
-                        if (!fetchedEvents.some(event => event.id === extendedEventToAdd.id)) {
-                            fetchedEvents.push(extendedEventToAdd);
-                            if (callEventReceived) onEventReceived(extendedEventToAdd);
-                        }
-                    }
-                  }
-                  else {
-                    if (selectedAlgorithm.byoPosts) {
-                        if (!fetchedEvents.some(event => event.id === extendedEventToAdd.id)) {
-                            fetchedEvents.push(extendedEventToAdd);
-                            if (callEventReceived) onEventReceived(extendedEventToAdd);
-                        }
-                    }
-                  }
-                }
-                else {
-                  if (!fetchedEvents.some(event => event.id === extendedEventToAdd.id)) {
-                    repostEvents.push(extendedEventToAdd);
-                    fetchedEvents.push(extendedEventToAdd);
-                    if (callEventReceived) onEventReceived(extendedEventToAdd);
-                  }
+                if (!fetchedEvents.some(event => event.id === extendedEventToAdd.id)) {
+                  repostEvents.push(extendedEventToAdd);
+                  fetchedEvents.push(extendedEventToAdd);
+                  if (callEventReceived) onEventReceived(extendedEventToAdd);
                 }
             };
             

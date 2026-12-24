@@ -1,19 +1,44 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Network } from 'vis-network';
 import { DataSet } from 'vis-data';
 import { SimplePool, nip19 } from 'nostr-tools';
-import Loading from './Loading';
-import { getFollowedPubkeys, getUserPublicKey } from '../utils/profileUtils';
-import { fetchLatest, toPubkey } from '../utils/relayPool';
-import { loadMetadata } from '../utils/metadataLoader';
-import { UserIcon } from '@heroicons/react/24/outline';
 import { Link } from 'react-router-dom';
+import { ChatBubbleLeftRightIcon, UserIcon } from '@heroicons/react/24/outline';
 import { UserPlusIcon, UserMinusIcon } from '@heroicons/react/24/solid';
-import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline';
-import NewMessageDialog from "./NewMessageDialog";
+import Loading from './Loading';
+import NewMessageDialog from './NewMessageDialog';
+import { buildGraph } from '../utils/followGraph';
 import { handleFollowUnfollow } from '../utils/followUtils';
+import { Metadata } from '../utils/interfaces';
+import { loadMetadata } from '../utils/metadataLoader';
+import { getFollowedPubkeys, getUserPublicKey } from '../utils/profileUtils';
+import { fetchLatest, useRelaysReady } from '../utils/relayPool';
 
 const NODES_PER_LOAD = 10;
+const DEFAULT_IMAGE = '/ostrich.png';
+
+const NETWORK_OPTIONS = {
+  nodes: {
+    shape: 'circularImage',
+    brokenImage: DEFAULT_IMAGE,
+    borderWidth: 2,
+    borderWidthSelected: 4,
+    color: { border: '#7c3aed', background: '#1e1e2e', highlight: { border: '#a78bfa', background: '#1e1e2e' } },
+    font: { color: 'white' }
+  },
+  edges: {
+    width: 1,
+    smooth: false,
+    color: { color: 'rgba(255,255,255,0.25)', highlight: '#a78bfa', hover: '#a78bfa' }
+  },
+  physics: {
+    stabilization: { iterations: 200, fit: true },
+    barnesHut: { gravitationalConstant: -4000, centralGravity: 0.3, springLength: 120, springConstant: 0.04, damping: 0.3 },
+    minVelocity: 0.75
+  },
+  interaction: { hover: true }
+};
+
 interface SocialGraphProps {
   keyValue: string;
   pool: SimplePool | null;
@@ -21,547 +46,213 @@ interface SocialGraphProps {
 }
 
 const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }) => {
-  const [loading, setLoading] = useState(true);
+  const isPoolReady = useRelaysReady(pool);
+  const [root, setRoot] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  // Follow lists loaded so far, and how many of each to draw
+  const [follows, setFollows] = useState<Record<string, string[]>>({});
+  const [shown, setShown] = useState<Record<string, number>>({});
+  const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
   const [error, setError] = useState<string | null>(null);
-  const networkRef = useRef<HTMLDivElement>(null);
-  const [network, setNetwork] = useState<Network | null>(null);
-  const [graphData, setGraphData] = useState<{ nodes: DataSet<any>; edges: DataSet<any> } | null>(null);
-  const [followingFollowingData, setFollowingFollowingData] = useState<{[key: string]: string[]}>({});
-  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
-  const [metadata, setMetadata] = useState<{[key: string]: any}>({});
-  const [visibleNodesLimit, _setVisibleNodesLimit] = useState<number>(10);
-  const [_hasMoreNodes, setHasMoreNodes] = useState<boolean>(false);
-  const [_nodeWithMoreData, setNodeWithMoreData] = useState<string | null>(null);
-  const [nodeVisibleLimits, setNodeVisibleLimits] = useState<{[key: string]: number}>({});
-  const [selectedNode, setSelectedNode] = useState<any | null>(null);
-  const [nodeFollowCounts, setNodeFollowCounts] = useState<{[key: string]: number}>({});
+  const [changingFollow, setChangingFollow] = useState(false);
   const [modalImage, setModalImage] = useState<string | null>(null);
-  const [isSecondDegreeFollow, setIsSecondDegreeFollow] = useState<boolean>(false);
-  const [allFollows, setAllFollows] = useState<{[key: string]: string[]}>({});
-  const [followingList, setFollowingList] = useState<string[]>([]);
-  const [ownPubkey, setOwnPubkey] = useState<string>('');
-  const [isFollowing, setIsFollowing] = useState<boolean>(false);
-  const [isMessageDialogOpen, setIsMessageDialogOpen] = useState<boolean>(false);
+  const [isMessageDialogOpen, setIsMessageDialogOpen] = useState(false);
 
-  const isNetworkInitialized = useRef(false);
-  const poolRef = useRef(pool);
-  const keyValueRef = useRef(keyValue);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const networkRef = useRef<Network | null>(null);
+  const nodesRef = useRef(new DataSet<any>());
+  const edgesRef = useRef(new DataSet<any>());
+  const requestedProfiles = useRef(new Set<string>());
 
-  const removeSecondDegreeNodes = (nodeId: string) => {
-    if (!graphData) return;
-  
-    const nodesToRemove: string[] = [];
-    const edgesToRemove: string[] = [];
-
-    graphData.edges.forEach((edge: any) => {
-      if (edge.from === nodeId) {
-        if (edge.to !== keyValueRef.current) {
-          nodesToRemove.push(edge.to);
-          edgesToRemove.push(edge.id);
-        }
-      }
-    });
-    graphData.nodes.remove(nodesToRemove);
-    graphData.edges.remove(edgesToRemove);
-
-    setGraphData({ ...graphData });
-    if (network) {
-      network.setData(graphData);
-      network.redraw();
-    }
+  const loadFollows = async (pubkey: string) => {
+    const contacts = await fetchLatest(pool!, { kinds: [3], authors: [pubkey] });
+    setFollows(prev => ({ ...prev, [pubkey]: getFollowedPubkeys(contacts).filter(pk => pk !== pubkey) }));
   };
 
-  const handleNodeClick = async (nodeId: string) => {
-    const pk = await getUserPublicKey(nostrExists ?? false, keyValue);
- 
-    setExpandedNodes(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(nodeId)) {
-        newSet.delete(nodeId);
-      } else {
-        newSet.add(nodeId);
-      }
-      return newSet;
-    });
-
-    const nodeData = graphData?.nodes.get(nodeId);
-    setSelectedNode(nodeData);
-    const isSecondDegree = nodeId !== pk && !graphData?.edges.get({
-      filter: (edge: any) => edge.from === pk && edge.to === nodeId
-    }).length;
-    setIsSecondDegreeFollow(isSecondDegree);
-
-    if (!expandedNodes.has(nodeId)) {
-      const nodeNpub = nip19.npubEncode(nodeId);
+  useEffect(() => {
+    if (!pool || !isPoolReady) return;
+    let cancelled = false;
+    (async () => {
       try {
-        const apiGraphData = await fetchSocialGraph(nodeNpub);
-        if (apiGraphData) {
-          //michael - removed updating graph until user initiates
-          //updateGraphWithNewData(apiGraphData, nodeId);
-          setNodeFollowCounts(prev => ({
-            ...prev,
-            [nodeId]: apiGraphData.follows.length
-          }));
-          setAllFollows(prevAllFollows => ({
-            ...prevAllFollows,
-            [nodeId]: apiGraphData.follows.map((follow: any) => follow.pubkey)
-          }));
-        }
-      } catch (error) {
-        console.error('Error fetching data for clicked node:', error);
-      }
-    }
-    setIsFollowing(followingList.includes(nodeId));
-  };
-
-  const updateGraphWithNewData = (apiGraphData: any, clickedNodeId: string, newLimit?: number) => {
-    if (!graphData) return;
-    const updatedNodes = new DataSet(graphData.nodes.get());
-    const updatedEdges = new DataSet(graphData.edges.get());
-    const currentLimit = newLimit || nodeVisibleLimits[clickedNodeId] || 0;
-    const visibleFollows = apiGraphData.follows.slice(0, currentLimit);
-    setHasMoreNodes(apiGraphData.follows.length > currentLimit);
-    setNodeWithMoreData(apiGraphData.follows.length > currentLimit ? clickedNodeId : null);
-    const isSecondDegreeFollow = !updatedNodes.get(clickedNodeId);
-  
-    if (!isSecondDegreeFollow && !updatedNodes.get(clickedNodeId)) {
-      updatedNodes.add({
-        id: clickedNodeId,
-        label: apiGraphData.user.name || nip19.npubEncode(clickedNodeId).slice(0, 8),
-        shape: 'circularImage',
-        image: apiGraphData.user.picture || '/ostrich.png',
-        size: 20,
-        font: { color: 'white' },
-      });
-    }
-
-    if (!isSecondDegreeFollow) {    
-      for (const follow of visibleFollows) {
-        if (!updatedNodes.get(follow.pubkey)) {
-          updatedNodes.add({
-            id: follow.pubkey,
-            label: follow.name || nip19.npubEncode(follow.pubkey).slice(0, 8),
-            image: follow.picture || '/ostrich.png',
-            size: 15,
-            font: { color: 'white' }
-          });
-        }
-    
-        const edgeId = `${clickedNodeId}-${follow.pubkey}`;
-        if (!updatedEdges.get(edgeId)) {
-          updatedEdges.add({
-            id: edgeId,
-            from: clickedNodeId,
-            to: follow.pubkey
-          });
-        }
-      }
-    }
-
-    updatedNodes.forEach((existingNode: any) => {
-      if (existingNode.id !== clickedNodeId) {
-        visibleFollows.forEach((follow: any) => {
-          if (followingFollowingData[existingNode.id]?.includes(follow.pubkey)) {
-            const edgeId = `${existingNode.id}-${follow.pubkey}`;
-            if (!updatedEdges.get(edgeId)) {
-              updatedEdges.add({
-                id: edgeId,
-                from: existingNode.id,
-                to: follow.pubkey
-              });
-            }
-          }
-        });
-      }
-    });
-    visibleFollows.forEach((existingNode: any) => {
-      if (existingNode.pubkey !== clickedNodeId) {
-        for (var key in allFollows) {
-          if (allFollows.hasOwnProperty(key)) {
-            const follows = allFollows[key];
-            if (follows.includes(existingNode.pubkey)) {
-              const edgeId = `${key}-${existingNode.pubkey}`;
-              if (!updatedEdges.get(edgeId)) {
-                updatedEdges.add({
-                  id: edgeId,
-                  from: key,
-                  to: existingNode.pubkey
-                });
-              }
-            }
-          }
-        }
-
-      }
-    })
-
-    if (!isSecondDegreeFollow) {
-      setMetadata(prevMetadata => ({
-        ...prevMetadata,
-        [clickedNodeId]: {
-          name: apiGraphData.user.name,
-          picture: apiGraphData.user.picture
-        },
-        ...apiGraphData.follows.reduce((acc: any, follow: any) => {
-          acc[follow.pubkey] = {
-            name: follow.name,
-            picture: follow.picture
-          };
-          return acc;
-        }, {})
-      }));
-      setGraphData({ nodes: updatedNodes, edges: updatedEdges });
-      if (network) {
-        network.setData({ nodes: updatedNodes, edges: updatedEdges });
-        network.redraw();
-      }
-    }
-  };
-
-  const loadMoreNodes = async (nodeId: string) => {
-    const newLimit = (nodeVisibleLimits[nodeId] || 0) + NODES_PER_LOAD;
-    setNodeVisibleLimits(prev => ({
-      ...prev,
-      [nodeId]: newLimit
-    }));
-    const nodeNpub = nip19.npubEncode(nodeId);
-    
-    try {
-      const apiGraphData = await fetchSocialGraph(nodeNpub);
-      if (apiGraphData) {
-        updateGraphWithNewData(apiGraphData, nodeId, newLimit);
-        setAllFollows(prevAllFollows => ({
-          ...prevAllFollows,
-          [nodeId]: apiGraphData.follows.map((follow: any) => follow.pubkey)
-        }));
-      } else {
-        console.error('Failed to fetch additional graph data');
-      }
-    } catch (error) {
-      console.error('Error fetching additional graph data:', error);
-    }
-  };
-
-  useEffect(() => {
-    const fetchFollowingList = async () => {
-      if (!pool) return;
-      const pubkey = await getUserPublicKey(nostrExists ?? false, keyValue);
-      
-      setOwnPubkey(pubkey);
-      setFollowingList(getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [pubkey] })));
-    };
-  
-    fetchFollowingList();
-  }, [pool, keyValue, nostrExists]);
-
-  const handleFollow = async () => {
-    if (!pool || !selectedNode) return;
-    const success = await handleFollowUnfollow(pool, nostrExists ?? false, keyValue, nip19.npubEncode(selectedNode.id), false, followingList);
-    if (success) {
-      setFollowingList(prevList => [...prevList, selectedNode.id]);
-      setIsFollowing(true);
-    }
-  };
-  
-  const handleUnfollow = async () => {
-    if (!pool || !selectedNode) return;
-    const success = await handleFollowUnfollow(pool, nostrExists ?? false, keyValue, nip19.npubEncode(selectedNode.id),
-      true, followingList);
-  if (success) {
-      setFollowingList(prevList => prevList.filter(pk => pk !== selectedNode.id));
-      setIsFollowing(false);
-  }
-  };
-
-  const fetchSocialGraph = async (npub: string) => {
-    if (!pool) throw new Error('Not connected to any relays');
-    const pubkey = toPubkey(npub)!;
-    const follows = getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [pubkey] }))
-      .filter(pk => pk !== pubkey);
-    const profiles = await loadMetadata(pool, [pubkey, ...follows]);
-    const toUser = (pk: string) => ({ pubkey: pk, name: profiles[pk]?.name, picture: profiles[pk]?.picture });
-    return { user: toUser(pubkey), follows: follows.map(toUser) };
-  };
-
-  const updateGraph = useCallback(() => {
-    if (!graphData) return;
-
-    const nodesToRemove = graphData.nodes.get().filter((node: { id: string | string[]; }) => node.id.includes("-")).map((node: { id: any; }) => node.id);
-    const edgesToRemove = graphData.edges.get().filter((edge: { id: string | string[]; }) => edge.id.includes("_")).map((edge: { id: any; }) => edge.id);
-    graphData.nodes.remove(nodesToRemove);
-    graphData.edges.remove(edgesToRemove);
-
-    expandedNodes.forEach(nodeId => {
-      if (followingFollowingData[nodeId]) {
-        followingFollowingData[nodeId].forEach(pubkey => {
-          const existingNode = graphData.nodes.get(pubkey);
-          if (existingNode) {
-            if (!graphData.edges.get(nodeId + "-" + pubkey)) {
-              graphData.edges.add({
-                from: nodeId,
-                to: pubkey,
-                id: nodeId + "-" + pubkey
-              });
-            }
-          } else {
-            graphData.nodes.add({
-              id: pubkey,
-              label: metadata[pubkey]?.name || nip19.npubEncode(pubkey).slice(0, 8),
-              shape: 'circularImage',
-              image: metadata[pubkey]?.picture || '/ostrich.png',
-              size: 15,
-              font: { color: 'white' },
-            });
-            graphData.edges.add({
-              from: nodeId,
-              to: pubkey,
-              id: nodeId + "-" + pubkey
-            });
-          }
-        });
-      }
-    });
-    if (network) {
-      network.setData(graphData);
-      network.redraw();
-    }
-  }, [graphData, expandedNodes, followingFollowingData, metadata, network]);
-  
-  useEffect(() => {
-    updateGraph();
-  }, [expandedNodes, updateGraph, metadata]);
-  
-  useEffect(() => {
-    if (network && graphData) {
-      network.on("click", (params) => {
-        if (params.nodes.length > 0) {
-          handleNodeClick(params.nodes[0]);
-        }
-      });
-    }
-    return () => {
-      if (network) {
-        network.off("click");
-      }
-    };
-  }, [network, graphData, handleNodeClick]);
-
-  useEffect(() => {
-    poolRef.current = pool;
-    keyValueRef.current = keyValue;
-    const fetchData = async () => {
-      if (!pool) {
-        setError('Pool is not initialized');
-        setLoading(false);
-        return;
-      }
-
-      try {
-        const userPubkey = await getUserPublicKey(nostrExists ?? false, keyValue)
-        const userNpub = nip19.npubEncode(userPubkey);
-
-        const apiGraphData = await fetchSocialGraph(userNpub);
-
-        if (apiGraphData) {
-          const nodes = new DataSet();
-          const edges = new DataSet();
-          setNodeVisibleLimits({
-            [apiGraphData.user.pubkey]: 0
-          });
-          setAllFollows(prevAllFollows => ({
-            ...prevAllFollows,
-            [userPubkey]: apiGraphData.follows.map((follow: any) => follow.pubkey)
-          }));
-          const metadataMap: {[key: string]: any} = {};
-          if (!nodes.get(apiGraphData.user.pubkey)) {
-            nodes.add({
-              id: apiGraphData.user.pubkey,
-              label: (apiGraphData.user?.name || nip19.npubEncode(apiGraphData.user.pubkey).slice(0, 8)) + ' (You)',
-              shape: 'circularImage',
-              image: apiGraphData.user?.picture || '/ostrich.png',
-              size: 20,
-              font: { color: 'white' },
-            } as any);
-          }
-          metadataMap[apiGraphData.user.pubkey] = {
-            name: apiGraphData.user?.name,
-            picture: apiGraphData.user?.picture
-          };
-          const visibleFollows = apiGraphData.follows.slice(0, visibleNodesLimit);
-          setHasMoreNodes(apiGraphData.follows.length > visibleNodesLimit);
-          for (const follow of visibleFollows) {
-            nodes.add({
-              id: follow.pubkey,
-              label: follow.name || nip19.npubEncode(follow.pubkey).slice(0, 8),
-              shape: 'circularImage',
-              image: follow.picture || '/ostrich.png',
-              size: 20,
-              font: { color: 'white' }
-            } as any);
-
-            edges.add({
-              id: `${apiGraphData.user.pubkey}-${follow.pubkey}`,
-              from: apiGraphData.user.pubkey,
-              to: follow.pubkey
-            } as any);
-
-            metadataMap[follow.pubkey] = {
-              name: follow.name,
-              picture: follow.picture
-            };
-          }
-
-          setFollowingFollowingData(prevData => ({
-            ...prevData,
-            [apiGraphData.user.pubkey]: apiGraphData.follows.map((follow: any) => follow.pubkey)
-          }));
-          setMetadata(metadataMap);
-          setGraphData({ nodes, edges });
-          setLoading(false);
-
-          // Set the root node as the selected node on first load
-          const rootNode = nodes.get(apiGraphData.user.pubkey);
-          setSelectedNode(rootNode);
-          
-          // Set the initial following count for the root node
-          setNodeFollowCounts({
-            [apiGraphData.user.pubkey]: apiGraphData.follows.length
-          });
-        }
+        const pubkey = await getUserPublicKey(nostrExists ?? false, keyValue);
+        await loadFollows(pubkey);
+        if (cancelled) return;
+        setShown({ [pubkey]: NODES_PER_LOAD });
+        setSelected(pubkey);
+        setRoot(pubkey);
       } catch (err) {
-        console.error('Error fetching data:', err);
-        setError('Error fetching data');
-        setLoading(false);
+        console.error('Error loading social graph:', err);
+        if (!cancelled) setError("Couldn't load your social graph. Please refresh to try again.");
       }
+    })();
+    return () => { cancelled = true; };
+  }, [pool, isPoolReady, keyValue, nostrExists]);
+
+  const graph = useMemo(
+    () => (root ? buildGraph(root, follows, shown) : { nodes: [], edges: [] }),
+    [root, follows, shown]);
+
+  const nameOf = (pubkey: string) => metadata[pubkey]?.name || `${nip19.npubEncode(pubkey).slice(0, 10)}...`;
+  const imageOf = (pubkey: string) => metadata[pubkey]?.picture || DEFAULT_IMAGE;
+
+  // Load profiles only for people on screen
+  useEffect(() => {
+    if (!pool) return;
+    const wanted = graph.nodes.map(node => node.id).filter(id => !requestedProfiles.current.has(id));
+    if (wanted.length === 0) return;
+    wanted.forEach(id => requestedProfiles.current.add(id));
+    loadMetadata(pool, wanted).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
+  }, [graph, pool]);
+
+  // Apply only what changed, so the people already on screen stay put
+  useEffect(() => {
+    if (!root) return;
+    const nodes = nodesRef.current;
+    const edges = edgesRef.current;
+    const nodeIds = new Set(graph.nodes.map(node => node.id));
+    const edgeId = (edge: { from: string; to: string }) => `${edge.from}-${edge.to}`;
+    const edgeIds = new Set(graph.edges.map(edgeId));
+    edges.remove(edges.getIds().filter(id => !edgeIds.has(String(id))));
+    nodes.remove(nodes.getIds().filter(id => !nodeIds.has(String(id))));
+
+    const added: any[] = [];
+    const changed: any[] = [];
+    const positions = networkRef.current?.getPositions() ?? {};
+    graph.nodes.forEach(({ id, degree, parent }) => {
+      const label = nameOf(id) + (id === root ? ' (You)' : '');
+      const image = imageOf(id);
+      const size = [30, 20, 14][degree];
+      const existing = nodes.get(id);
+      if (!existing) {
+        // Start new people beside whoever brought them in
+        const near = parent ? positions[parent] : undefined;
+        const spread = () => (Math.random() - 0.5) * 100;
+        added.push({ id, label, image, size, ...(near && { x: near.x + spread(), y: near.y + spread() }) });
+      } else if (existing.label !== label || existing.image !== image || existing.size !== size) {
+        changed.push({ id, label, image, size });
+      }
+    });
+    nodes.add(added);
+    nodes.update(changed);
+    edges.add(graph.edges.filter(edge => !edges.get(edgeId(edge))).map(edge => ({ id: edgeId(edge), ...edge })));
+
+  }, [graph, metadata, root]);
+
+  // Zoom to fit as people spread out, unless the user has started moving the view
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const timers = [1500, 4000].map(delay =>
+      setTimeout(() => networkRef.current?.fit({ animation: true }), delay));
+    const stop = () => timers.forEach(clearTimeout);
+    container.addEventListener('pointerdown', stop);
+    container.addEventListener('wheel', stop);
+    return () => {
+      stop();
+      container.removeEventListener('pointerdown', stop);
+      container.removeEventListener('wheel', stop);
     };
-
-    fetchData();
-  }, [pool, keyValue, nostrExists]);
+  }, [graph.nodes.length]);
 
   useEffect(() => {
-    if (graphData && networkRef.current && !isNetworkInitialized.current) {
-      const options = {
-        nodes: {
-          shape: 'circularImage',
-          borderWidth: 2,
-          borderWidthSelected: 4,
-          size: 30,
-          font: { color: 'white' }
-        },
-        edges: {
-          width: 1,
-          color: { color: 'rgba(255,255,255,0.5)' }
-        },
-        physics: {
-          enabled: true,
-          stabilization: {
-            enabled: true,
-            iterations: 200,
-            updateInterval: 50,
-            onlyDynamicEdges: false,
-            fit: true
-          },
-          barnesHut: {
-            gravitationalConstant: -2000,
-            centralGravity: 0.3,
-            springLength: 95,
-            springConstant: 0.04,
-            damping: 0.09
-          },
-          minVelocity: 0.75
-        },
-        interaction: {
-          hover: true,
-          hoverConnectedEdges: true,
-          selectConnectedEdges: true,
-          dragNodes: true,
-          dragView: true
-        }
-      };
-  
-      const container = networkRef.current;
-      const newNetwork = new Network(container, graphData, options);
-      setNetwork(newNetwork);
-  
-      newNetwork.once("stabilizationIterationsDone", function () {
-        newNetwork.setOptions({ physics: { enabled: false } });
-        newNetwork.fit();
-      });
-  
-      newNetwork.on("click", function (params) {
-        if (params.nodes.length > 0) {
-          handleNodeClick(params.nodes[0]);
-        }
-      });
-  
-      isNetworkInitialized.current = true;
-    }
-  }, [graphData]);
-  
+    if (!root || !containerRef.current) return;
+    const network = new Network(containerRef.current, { nodes: nodesRef.current, edges: edgesRef.current }, NETWORK_OPTIONS);
+    networkRef.current = network;
+    network.on('click', ({ nodes }) => {
+      if (nodes.length > 0) setSelected(nodes[0]);
+    });
+    return () => {
+      networkRef.current = null;
+      network.destroy();
+    };
+  }, [root]);
+
   useEffect(() => {
-    if (network && graphData && isNetworkInitialized.current) {
-      network.setData(graphData);
-    }
-  }, [network, graphData]);
+    if (!selected || !pool || follows[selected]) return;
+    loadFollows(selected).catch(err => console.error('Error loading follows:', err));
+  }, [selected, pool]);
 
-  const handleImageClick = (imageSrc: string) => {
-    setModalImage(imageSrc);
-  };
+  if (error) {
+    return <div className="card p-8 mt-4 text-center text-red-400 text-sm">{error}</div>;
+  }
 
-  if (loading) {
+  if (!root || !selected) {
     return (
       <div className="h-screen flex flex-col items-center justify-center">
         <Loading vCentered={false} />
-        <p className="mt-2 text-sm text-gray-500">
-          Loading social graph...
-        </p>
+        <p className="mt-2 text-sm text-gray-500">Loading social graph...</p>
       </div>
     );
   }
 
-  if (error) {
-    return <div>{error}</div>;
+  const ownFollows = follows[root] ?? [];
+  if (ownFollows.length === 0) {
+    return (
+      <div className="card p-8 mt-4 text-center">
+        <p className="text-sm text-gray-400 mb-4">Follow some people to see your social graph.</p>
+        <Link to="/people-to-follow" className="btn-primary inline-block">Find people to follow</Link>
+      </div>
+    );
   }
+
+  const isFollowing = ownFollows.includes(selected);
+  const selectedFollows = follows[selected];
+  const shownCount = Math.min(shown[selected] ?? 0, selectedFollows?.length ?? 0);
+  const canExpand = selected === root || isFollowing;
+  const followedBy = ownFollows.filter(pk => pk !== selected && follows[pk]?.includes(selected));
+
+  const changeFollow = async () => {
+    setChangingFollow(true);
+    const success = await handleFollowUnfollow(pool, nostrExists ?? false, keyValue, selected, isFollowing, ownFollows);
+    if (success) {
+      setFollows(prev => ({
+        ...prev,
+        [root]: isFollowing ? prev[root].filter(pk => pk !== selected) : [...prev[root], selected]
+      }));
+    }
+    setChangingFollow(false);
+  };
+
+  const setShownCount = (count: number) => setShown(prev => ({ ...prev, [selected]: count }));
 
   return (
     <div className="pt-4 pb-20 md:pb-8">
-      <div ref={networkRef} style={{ height: '600px', width: '100%', border: 'solid', color: 'light-gray' }}></div>
-      {selectedNode && (
-        <div className="card mt-4 p-4 justify-center">
-          <div className="pt-4 pb-4 flex flex-col items-center">
-            <h3 className="text-xl font-bold mb-2 text-center">{selectedNode.label}</h3>
-            <img 
-              src={selectedNode.image} 
-              alt={selectedNode.label} 
-              className="w-[64px] h-[64px] rounded-full object-cover mb-2 cursor-pointer" 
-              onClick={() => handleImageClick(selectedNode.image)}
-            />
-            <Link 
-              to={`/profile/${nip19.npubEncode(selectedNode.id)}`}
-              className="btn-primary mt-4 mb-4 flex items-center justify-center"
-            >
-              <UserIcon className="h-5 w-5 mr-2" />
-              View Profile
-            </Link>
-            {selectedNode.id !== ownPubkey && (
+      <div ref={containerRef} className="card overflow-hidden" style={{ height: 'min(600px, 65vh)' }} />
+      <div className="card mt-4 p-4">
+        <div className="py-4 flex flex-col items-center">
+          <h3 className="text-xl font-bold mb-2 text-center">{nameOf(selected)}{selected === root && ' (You)'}</h3>
+          <img
+            src={imageOf(selected)}
+            alt={nameOf(selected)}
+            className="w-[64px] h-[64px] rounded-full object-cover mb-2 cursor-pointer"
+            onClick={() => setModalImage(imageOf(selected))}
+            onError={e => { if (!e.currentTarget.src.endsWith(DEFAULT_IMAGE)) e.currentTarget.src = DEFAULT_IMAGE; }}
+          />
+          {!isFollowing && followedBy.length > 0 && (
+            <p className="text-sm text-gray-400 text-center">
+              Followed by {followedBy.slice(0, 3).map(nameOf).join(', ')}
+              {followedBy.length > 3 && ` and ${followedBy.length - 3} more`}
+            </p>
+          )}
+          <Link
+            to={`/profile/${nip19.npubEncode(selected)}`}
+            className="btn-primary mt-4 mb-4 flex items-center justify-center"
+          >
+            <UserIcon className="h-5 w-5 mr-2" />
+            View Profile
+          </Link>
+          {selected !== root && (
             <div className="flex space-x-4">
-              {!isFollowing ? (
-                <button
-                  onClick={handleFollow}
-                  className="btn-primary flex items-center justify-center"
-                >
-                  <UserPlusIcon className="h-5 w-5 mr-2" />
-                  Follow
-                </button>
-              ) : (
-                <button
-                  onClick={handleUnfollow}
-                  className="flex items-center justify-center px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600 transition duration-200 font-medium"
-                >
-                  <UserMinusIcon className="h-5 w-5 mr-2" />
-                  Unfollow
-                </button>
-              )}
+              <button
+                onClick={changeFollow}
+                disabled={changingFollow}
+                className={`flex items-center justify-center disabled:opacity-50 ${isFollowing
+                  ? 'px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600 transition duration-200 font-medium'
+                  : 'btn-primary'}`}
+              >
+                {isFollowing ? <UserMinusIcon className="h-5 w-5 mr-2" /> : <UserPlusIcon className="h-5 w-5 mr-2" />}
+                {isFollowing ? 'Unfollow' : 'Follow'}
+              </button>
               <button
                 onClick={() => setIsMessageDialogOpen(true)}
                 className="btn-primary flex items-center justify-center"
@@ -570,61 +261,46 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
                 Message
               </button>
             </div>
-            )}
-          </div>
-          <div className="flex flex-col space-y-4 rounded-lg relative my-4">
-            <div className="border border-[var(--color-border)] p-4 rounded-lg py-4">
-                <p className="text-sm text-gray-400 whitespace-nowrap text-center">
-                  {isSecondDegreeFollow 
-                    ? "The social graph currently only supports two degrees of separation"
-                    : `Following: ${nodeFollowCounts[selectedNode.id] || 0} (Showing ${graphData?.edges.get({filter: edge => edge.from === selectedNode.id}).length || 0})`
-                  }
-                </p>
-              {!isSecondDegreeFollow && (
-                <div className="flex justify-center space-x-4 mt-4">
-                  <button
-                    onClick={() => loadMoreNodes(selectedNode.id)}
-                    disabled={nodeFollowCounts[selectedNode.id] === graphData?.edges.get({filter: edge => edge.from === selectedNode.id}).length}
-                    className={`btn-primary flex items-center justify-center ${
-                      nodeFollowCounts[selectedNode.id] === graphData?.edges.get({filter: edge => edge.from === selectedNode.id}).length
-                        ? 'opacity-50 cursor-not-allowed'
-                        : ''
-                    }`}
-                  >
-                    {nodeFollowCounts[selectedNode.id] === graphData?.edges.get({filter: edge => edge.from === selectedNode.id}).length
-                      ? 'No more to show'
-                      : graphData?.edges.get({filter: edge => edge.from === selectedNode.id}).length === 0
-                        ? 'Show 10'
-                        : `Show ${NODES_PER_LOAD} More`}
-                  </button>
-                  <button
-                    onClick={() => removeSecondDegreeNodes(selectedNode.id)}
-                    className="btn-ghost px-6 py-2"
-                  >
-                    Hide
-                  </button>
-                </div>
+          )}
+        </div>
+        <div className="border border-[var(--color-border)] p-4 rounded-lg my-4">
+          <p className="text-sm text-gray-400 text-center">
+            {!selectedFollows ? 'Loading who they follow...'
+              : canExpand ? `Following ${selectedFollows.length}, showing ${shownCount}`
+              : `Following ${selectedFollows.length}. Follow them to explore their connections`}
+          </p>
+          {canExpand && !!selectedFollows?.length && (
+            <div className="flex justify-center space-x-4 mt-4">
+              <button
+                onClick={() => setShownCount(shownCount + NODES_PER_LOAD)}
+                disabled={shownCount === selectedFollows.length}
+                className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {shownCount === selectedFollows.length ? 'All shown'
+                  : `Show ${Math.min(NODES_PER_LOAD, selectedFollows.length - shownCount)}${shownCount ? ' More' : ''}`}
+              </button>
+              {shownCount > 0 && (
+                <button onClick={() => setShownCount(0)} className="btn-ghost px-6 py-2">Hide</button>
               )}
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </div>
       {modalImage && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setModalImage(null)}>
           <img src={modalImage} alt="Enlarged profile" className="max-w-full max-h-full object-contain" />
         </div>
       )}
-      {selectedNode && (
       <NewMessageDialog
         isOpen={isMessageDialogOpen}
         onClose={() => setIsMessageDialogOpen(false)}
-        initialRecipientNpub={selectedNode.id}
+        initialRecipientNpub={selected}
         pool={pool}
         keyValue={keyValue}
         nostrExists={nostrExists}
       />
-    )}
     </div>
   );
 };
+
 export default SocialGraph;
