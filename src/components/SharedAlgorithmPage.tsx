@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { SimplePool, nip19 } from 'nostr-tools';
 import AlgorithmDetails from './AlgorithmDetails';
 import Loading from './Loading';
+import { PageTitle } from './ui';
 import { SharedAlgorithm, fetchFromLink } from '../utils/algoShare';
 import { loadMetadata } from '../utils/metadataLoader';
 import { useRelaysReady } from '../utils/relayPool';
@@ -41,6 +42,7 @@ const SharedAlgorithmPage: React.FC<Props> = ({ pool, isLoggedIn }) => {
   if (!shared || !algorithm) {
     return (
       <div className="card p-8 mt-4 text-center text-sm text-gray-400">
+        <PageTitle title="Shared algorithm" />
         {shared ? 'This algorithm is no longer shared.' : "Couldn't find this algorithm. Check the link, or try again later."}
       </div>
     );
@@ -49,6 +51,7 @@ const SharedAlgorithmPage: React.FC<Props> = ({ pool, isLoggedIn }) => {
   const npub = nip19.npubEncode(shared.event.pubkey);
   return (
     <div className="page">
+      <PageTitle title={algorithm.name} />
       <h1 className="text-lg font-bold break-words">{algorithm.name}</h1>
       <p className="text-sm text-gray-400 mb-4">
         A feed algorithm shared by{' '}

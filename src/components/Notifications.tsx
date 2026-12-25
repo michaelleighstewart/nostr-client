@@ -2,12 +2,13 @@ import { ArrowPathRoundedSquareIcon, AtSymbolIcon, BoltIcon, ChatBubbleOvalLeftI
 import { Event, SimplePool, nip19 } from 'nostr-tools';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ALERT_DAYS, Alert, AlertType, alertFilter, groupAlerts, isAlertFor, lastViewedAlerts, markAlertsViewed } from '../utils/alerts';
+import { ALERT_DAYS, Alert, AlertType, alertFilter, getSender, groupAlerts, isAlertFor, lastViewedAlerts, markAlertsViewed } from '../utils/alerts';
 import { getParentId } from '../utils/algoUtils';
 import { RELAYS } from '../utils/constants';
 import { shortNpub, timeAgo, toPlainText } from '../utils/format';
 import { Metadata } from '../utils/interfaces';
 import { loadMetadata } from '../utils/metadataLoader';
+import { useMutes } from '../utils/mutes';
 import { useViewer } from '../utils/noteStats';
 import { queryFast, queryRelay } from '../utils/relayPool';
 import { Avatar, EmptyState, PageHeader, RowPlaceholders } from './ui';
@@ -31,6 +32,7 @@ const LOOKS: Record<AlertType, { icon: typeof HeartIcon; color: string; text: st
 
 export default function Notifications({ pool }: NotificationsProps) {
   const viewer = useViewer();
+  const muted = useMutes();
   const [events, setEvents] = useState<Map<string, Event>>(new Map());
   const [notes, setNotes] = useState<Map<string, Event>>(new Map());
   const [profiles, setProfiles] = useState<Record<string, Metadata>>({});
@@ -64,7 +66,7 @@ export default function Notifications({ pool }: NotificationsProps) {
     return () => { cancelled = true; };
   }, [pool, viewer]);
 
-  const alerts = useMemo(() => viewer ? groupAlerts([...events.values()], notes, viewer) : [], [events, notes, viewer]);
+  const alerts = useMemo(() => viewer ? groupAlerts([...events.values()].filter(event => !muted.has(getSender(event))), notes, viewer) : [], [events, notes, viewer, muted]);
   const visible = alerts.slice(0, shown);
   const people = [...new Set(visible.flatMap(alert => alert.people.slice(0, FACES)))].join();
 

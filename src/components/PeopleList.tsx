@@ -1,5 +1,5 @@
 import { nip19, SimplePool } from 'nostr-tools';
-import { useEffect, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { shortNpub, toPlainText } from '../utils/format';
 import { Metadata } from '../utils/interfaces';
@@ -17,10 +17,12 @@ interface Props {
   known?: Map<string, Metadata | undefined>;
   /** Something each person wrote, shown in place of their bio */
   samples?: Map<string, string>;
+  /** Shown in place of the follow button */
+  action?: (pubkey: string, name: string) => ReactNode;
 }
 
 /** People, with a button to follow each. Profiles load a page at a time. */
-export default function PeopleList({ pubkeys, pool, follows, known, samples }: Props) {
+export default function PeopleList({ pubkeys, pool, follows, known, samples, action }: Props) {
   const [shown, setShown] = useState(PAGE_SIZE);
   const [profiles, setProfiles] = useState<Record<string, Metadata>>({});
   const visible = pubkeys.slice(0, shown);
@@ -51,7 +53,7 @@ export default function PeopleList({ pubkeys, pool, follows, known, samples }: P
                   {about && <span className="block text-sm font-normal text-gray-400 line-clamp-2 break-words">{about}</span>}
                 </span>
               </Link>
-              <FollowButton pubkey={pubkey} name={name} follows={follows} />
+              {action ? action(pubkey, name) : <FollowButton pubkey={pubkey} name={name} follows={follows} />}
             </li>
           );
         })}

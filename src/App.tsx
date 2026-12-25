@@ -20,13 +20,15 @@ import { Suspense, lazy, useState, useEffect, useLayoutEffect, useMemo, useCallb
 
 import { QueuedPool, toPubkey } from './utils/relayPool';
 import { getNostrPublicKeySafe, getUserPublicKey } from './utils/profileUtils';
-import { setViewer } from './utils/noteStats';
+import { loadMutes } from './utils/mutes';
+import { setViewer, useViewer } from './utils/noteStats';
 import { safeSetItem } from './utils/cachingUtils';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import Loading from './components/Loading';
 import ConnectExtension from './components/ConnectExtension';
-import { EmptyState } from './components/ui';
+import Muted from './components/Muted';
+import { EmptyState, PageTitle } from './components/ui';
 import PageErrors from './components/PageErrors';
 import FeedPlaceholders from './components/FeedPlaceholders';
 import { getFeed } from './utils/feed';
@@ -142,6 +144,9 @@ function App() {
     return () => { cancelled = true; };
   }, [pool, hasExtension, extensionKey, storedKey]);
 
+  const viewer = useViewer();
+  useEffect(() => { loadMutes(pool, viewer); }, [pool, viewer]);
+
   const isLoggedIn = !!key;
   // With a private key there's no need to wait and see if there's an extension too
   const isReady = settled || validatePrivateKey(key);
@@ -174,11 +179,11 @@ function App() {
             {!isReady ? <FeedPlaceholders /> : <PageErrors><Suspense fallback={<Loading vCentered={false} />}>
             <Routes>
               <Route index element={<Home keyValue={key} pool={pool} nostrExists={nostrExists} />} />
-              <Route path="edit-profile" element={requireLogin(<EditProfile keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
+              <Route path="edit-profile" element={requireLogin(<><PageTitle title="Edit profile" /><EditProfile keyValue={key} pool={pool} nostrExists={nostrExists} /></>)} />
               <Route path="profile/:npub" element={<Profile keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="profile" element={requireLogin(<Profile keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="notifications" element={requireLogin(<Notifications keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
-              <Route path="social-graph" element={requireLogin(<SocialGraph keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
+              <Route path="social-graph" element={requireLogin(<><PageTitle title="Graph" /><SocialGraph keyValue={key} pool={pool} nostrExists={nostrExists} /></>)} />
               <Route path="messages" element={requireLogin(<Messages keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="generate-key" element={<GenerateKey isLoggedIn={isLoggedIn} connectExtension={hasExtension ? connectExtension : undefined} setKeyValue={handleSetKey} keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="people-to-follow" element={requireLogin(<PeopleToFollow keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
@@ -187,8 +192,18 @@ function App() {
               <Route path="conversation/:id" element={requireLogin(<Conversation pool={pool} nostrExists={nostrExists} keyValue={key} />)} />
               <Route path="note/:id" element={<Note pool={pool} nostrExists={nostrExists} keyValue={key} />} />
               <Route path="search" element={<Search pool={pool} nostrExists={nostrExists} keyValue={key} />} />
-              <Route path="byo-algorithm" element={requireLogin(<BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
+              <Route path="byo-algorithm" element={requireLogin(<><PageTitle title="Algorithms" /><BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} /></>)} />
               <Route path="algorithm/:naddr" element={<SharedAlgorithmPage pool={pool} isLoggedIn={isLoggedIn} />} />
+              <Route path="muted" element={requireLogin(<Muted keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
+              <Route path="*" element={(
+                <div className="page">
+                  <PageTitle title="Page not found" />
+                  <EmptyState title="Page not found">
+                    <p className="mb-4">The link may be wrong, or the page may have moved.</p>
+                    <Link to="/" className="btn-primary inline-block text-sm hover:text-white">Go to the feed</Link>
+                  </EmptyState>
+                </div>
+              )} />
             </Routes>
             </Suspense></PageErrors>}
           </PageWidth>

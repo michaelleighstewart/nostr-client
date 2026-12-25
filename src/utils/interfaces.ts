@@ -50,6 +50,7 @@ export interface Reply {
   content: string;
   pubkey: string;
   created_at: number;
+  tags: string[][];
   hashtags: string[];
   reactions: Reaction[];
   replies: Reply[];

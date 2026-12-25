@@ -5,42 +5,73 @@ import { getUserPublicKey } from "./profileUtils";
 import { countConnectedRelays, fetchLatest, publishEvent, signEvent, toPubkey } from "./relayPool";
 import { showCustomToast } from "../components/CustomToast";
 
-interface ContactList {
+/** A list of people that the user keeps on relays, such as who they follow */
+export interface PeopleList {
   created_at: number;
   tags: string[][];
   content: string;
 }
 
-const backupKey = (pubkey: string) => `contactList_${pubkey}`;
+export interface Account {
+  pool: SimplePool | null;
+  nostrExists: boolean | null;
+  keyValue: string;
+}
 
 /**
- * A follow list is a single event that gets replaced whole, so publishing from a
- * stale or empty copy wipes the user's follows. Start from the newest version we
- * can find, and refuse to continue if we can't tell whether one exists.
+ * These lists are a single event that gets replaced whole, so publishing from a
+ * stale or empty copy wipes them. Start from the newest version we can find, and
+ * refuse to continue if we can't tell whether one exists.
  */
-async function loadContactList(pool: SimplePool, pubkey: string, knownFollows: string[]): Promise<ContactList> {
+async function loadPeopleList(pool: SimplePool, kind: number, pubkey: string, backupKey: string, isKnownToExist: boolean): Promise<PeopleList> {
   const connected = await countConnectedRelays(pool);
-  const remote = await fetchLatest(pool, { kinds: [3], authors: [pubkey] });
-  const backup = readJson<ContactList | null>(backupKey(pubkey), null);
+  const remote = await fetchLatest(pool, { kinds: [kind], authors: [pubkey] });
+  const backup = readJson<PeopleList | null>(backupKey, null);
 
   if (remote && (!backup || remote.created_at >= backup.created_at)) return remote;
   if (backup) return backup;
-  if (knownFollows.some(pk => pk !== pubkey) || connected <= RELAYS.length / 2) {
-    throw new Error("Couldn't load your current follow list");
-  }
+  if (isKnownToExist || connected <= RELAYS.length / 2) throw new Error("Couldn't load your current list");
   return { created_at: 0, tags: [], content: '' };
 }
 
 // One at a time: two changes made at once would both start from the same list, and one would be lost
 let lastChange: Promise<unknown> = Promise.resolve();
 
-export const handleFollowUnfollow = (...args: Parameters<typeof changeFollow>): Promise<boolean> => {
-  const change = lastChange.then(() => changeFollow(...args));
-  lastChange = change;
-  return change;
-};
+/** Adds or removes a person, and returns the new list. Throws if that failed. */
+export function changePeopleList({ pool, nostrExists, keyValue }: Account, { kind, getBackupKey, person, add, isKnownToExist }: {
+  kind: number;
+  getBackupKey: (pubkey: string) => string;
+  person: string;
+  add: boolean;
+  isKnownToExist: (pubkey: string) => boolean;
+}): Promise<PeopleList> {
+  const change = lastChange.then(async () => {
+    if (!pool) throw new Error('Not connected to any relays');
+    const target = toPubkey(person);
+    if (!target) throw new Error('Invalid public key');
+    const userPubkey = await getUserPublicKey(nostrExists ?? false, keyValue);
+    const current = await loadPeopleList(pool, kind, userPubkey, getBackupKey(userPubkey), isKnownToExist(userPubkey));
 
-const changeFollow = async (
+    // Keep other tags, relay hints and content: other clients store data in them
+    const tags = current.tags.filter(tag => !(tag[0] === 'p' && tag[1] === target));
+    if (add) tags.push(['p', target]);
+
+    const signedEvent = await signEvent({
+      kind,
+      created_at: Math.max(Math.floor(Date.now() / 1000), current.created_at + 1),
+      tags,
+      content: current.content,
+    }, nostrExists, keyValue);
+    await publishEvent(pool, signedEvent);
+    const list = { created_at: signedEvent.created_at, tags: signedEvent.tags, content: signedEvent.content };
+    safeSetItem(getBackupKey(userPubkey), JSON.stringify(list));
+    return list;
+  });
+  lastChange = change.catch(() => { /* reported to whoever asked for it */ });
+  return change;
+}
+
+export const handleFollowUnfollow = async (
     pool: SimplePool | null,
     nostrExists: boolean,
     keyValue: string,
@@ -48,29 +79,14 @@ const changeFollow = async (
     isFollowing: boolean,
     followingList: string[]
   ): Promise<boolean> => {
-    if (!pool) return false;
-
     try {
-      const target = toPubkey(pubkeyToFollow);
-      if (!target) throw new Error('Invalid public key');
-      const userPubkey = await getUserPublicKey(nostrExists, keyValue);
-      const current = await loadContactList(pool, userPubkey, followingList);
-
-      // Keep other tags, relay hints and content: other clients store data in them
-      const tags = current.tags.filter(tag => !(tag[0] === 'p' && tag[1] === target));
-      if (!isFollowing) tags.push(['p', target]);
-
-      const signedEvent = await signEvent({
+      await changePeopleList({ pool, nostrExists, keyValue }, {
         kind: 3,
-        created_at: Math.max(Math.floor(Date.now() / 1000), current.created_at + 1),
-        tags,
-        content: current.content,
-      }, nostrExists, keyValue);
-      await publishEvent(pool, signedEvent);
-      safeSetItem(backupKey(userPubkey), JSON.stringify({
-        created_at: signedEvent.created_at, tags: signedEvent.tags, content: signedEvent.content
-      }));
-
+        getBackupKey: pubkey => `contactList_${pubkey}`,
+        person: pubkeyToFollow,
+        add: !isFollowing,
+        isKnownToExist: pubkey => followingList.some(pk => pk !== pubkey)
+      });
       showCustomToast(isFollowing ? 'Unfollowed' : 'Followed');
       return true;
     } catch (error) {

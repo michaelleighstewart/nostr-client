@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { User } from '../utils/interfaces';
 import { fetchUserMetadata } from '../utils/profileUtils';
 import { useFeed } from '../utils/useFeed';
+import { useMutes } from '../utils/mutes';
 import Composer from './Composer';
 import FeedPlaceholders from './FeedPlaceholders';
 import Loading from './Loading';
@@ -26,9 +27,11 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
   const endRef = useRef<HTMLDivElement>(null);
   const feed = useFeed({ pool, isLoggedIn, nostrExists: !!nostrExists, keyValue }, listRef);
   const {
-    notes, pending, status, loadingMore, stalled, ended, pubkey, algorithm, algorithms, following, connections,
+    notes, pending: allPending, status, loadingMore, stalled, ended, pubkey, algorithm, algorithms, following, connections,
     isPublic, reasons, metadata
   } = feed.state;
+  const muted = useMutes();
+  const pending = allPending.filter(note => !muted.has(note.pubkey) && !muted.has(note.repostedEvent?.pubkey ?? ''));
   const [ownProfile, setOwnProfile] = useState<Record<string, typeof metadata[string]>>({});
   const [needsProfile, setNeedsProfile] = useState(false);
 

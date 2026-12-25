@@ -5,6 +5,7 @@ import { isMachineData } from '../utils/noteUtils';
 import { getPublicFeedAuthors } from '../utils/publicFeed';
 import { queryFast } from '../utils/relayPool';
 import { Follows, useFollows } from '../utils/useFollows';
+import { useMutes } from '../utils/mutes';
 import PeopleList from './PeopleList';
 import { EmptyState, PageHeader, RowPlaceholders } from './ui';
 
@@ -91,8 +92,9 @@ function Suggestions({ topic, pool, follows }: { topic: string; pool: SimplePool
     if (follows.list) setAlreadyFollowed(current => current ?? follows.list);
   }, [follows.list]);
 
+  const muted = useMutes();
   if (!people || !alreadyFollowed) return <RowPlaceholders />;
-  const suggestions = people.filter(pubkey => pubkey !== follows.viewer && !alreadyFollowed.has(pubkey));
+  const suggestions = people.filter(pubkey => pubkey !== follows.viewer && !muted.has(pubkey) && !alreadyFollowed.has(pubkey));
   return suggestions.length > 0
     ? <PeopleList pubkeys={suggestions} pool={pool} follows={follows} samples={samples} />
     : <EmptyState title={topic ? `Nobody new is posting about #${topic}` : 'No new suggestions'}>Try another topic.</EmptyState>;

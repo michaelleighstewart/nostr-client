@@ -402,6 +402,14 @@ export class Feed {
     this.save();
   }
 
+  /** Takes out a note the user has deleted. */
+  remove(id: string) {
+    this.deleted.add(id);
+    const kept = (note: ExtendedEvent) => note.id !== id;
+    this.set({ notes: this.state.notes.filter(kept), pending: this.state.pending.filter(kept) });
+    this.save();
+  }
+
   private save() {
     const { algorithm, notes } = this.state;
     if (!algorithm || !isRanked(algorithm)) cacheNotes(notes, this.cacheKey(algorithm));
@@ -473,3 +481,5 @@ export function getFeed(viewer: Viewer): Feed {
   if (current?.key !== key || current.pool !== viewer.pool) current = { key, pool: viewer.pool, feed: new Feed(viewer) };
   return current.feed;
 }
+
+export const removeFromFeed = (id: string): void => current?.feed.remove(id);

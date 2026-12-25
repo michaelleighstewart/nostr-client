@@ -6,7 +6,7 @@ import { Event, SimplePool } from "nostr-tools";
 import { getMetadataFromCache } from "./cachingUtils";
 import { API_URLS } from "./apiConstants";
 import { fetchLatest, publishEvent, signEvent } from "./relayPool";
-import { ExtendedEvent, Reaction, User } from "./interfaces";
+import { ExtendedEvent, User } from "./interfaces";
 
 export function insertEventIntoDescendingList<T extends ExtendedEvent>(
   sortedArray: T[],
@@ -75,7 +75,7 @@ export async function sendZap(user: User, id: string) {
 }
 
 //NIP-25: https://github.com/nostr-protocol/nips/blob/master/25.md
-export async function reactToPost(user: User, id: string, pool: SimplePool | null, nostrExists: boolean | null, reaction: string, keyValue: string | null): Promise<Reaction | null> {
+export async function reactToPost(user: User, id: string, pool: SimplePool | null, nostrExists: boolean | null, reaction: string, keyValue: string | null): Promise<Event | null> {
   try {
     const signedEvent = await signEvent({
       kind: 7,
@@ -87,12 +87,7 @@ export async function reactToPost(user: User, id: string, pool: SimplePool | nul
       ],
     }, nostrExists, keyValue);
     await publishEvent(pool, signedEvent);
-    return {
-      id: signedEvent.id,
-      liker_pubkey: signedEvent.pubkey,
-      type: reaction,
-      sig: signedEvent.sig,
-    };
+    return signedEvent;
   } catch (error) {
     console.error("Unable to react to note:", error);
     return null;
@@ -100,20 +95,20 @@ export async function reactToPost(user: User, id: string, pool: SimplePool | nul
 }
 
 //NIP-09: https://github.com/nostr-protocol/nips/blob/master/09.md
-export async function deletePost(id: string, pool: SimplePool | null, nostrExists: boolean | null, keyValue: string | null) {
+export async function deleteEvents(ids: string[], kind: 1 | 6 | 7, pool: SimplePool | null, nostrExists: boolean | null, keyValue: string | null) {
   try {
     await publishEvent(pool, await signEvent({
       kind: 5,
       created_at: Math.floor(Date.now() / 1000),
-      content: "Note deleted",
+      content: '',
       tags: [
-        ['e', id],
-        ['k', '1']
+        ...ids.map(id => ['e', id]),
+        ['k', String(kind)]
       ],
     }, nostrExists, keyValue));
     return { success: true };
   } catch (error) {
-    console.error("Unable to delete post:", error);
+    console.error("Unable to delete:", error);
     return { success: false };
   }
 }
@@ -134,42 +129,14 @@ export function validatePrivateKey(key: string): boolean {
   }
 }
 
-export async function sendMessage(
-  pool: SimplePool | null,
-  nostrExists: boolean | null,
-  keyValue: string | null,
-  message: string,
-  setPosting: React.Dispatch<React.SetStateAction<boolean>>,
-  setMessage: React.Dispatch<React.SetStateAction<string>>
-): Promise<Event | null> {
-  if (!pool) return null;
-  setPosting(true);
-  try {
-    const event = await signEvent({
-      kind: 1,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [],
-      content: message,
-    }, nostrExists, keyValue);
-    await publishEvent(pool, event);
-    setMessage('');
-    return event;
-  } catch (error) {
-    console.error("Error sending message: ", error);
-    return null;
-  } finally {
-    setPosting(false);
-  }
-}
-
-/** Returns the pubkey it was reposted as, or null if that failed. */
+/** Returns the repost, or null if that failed. */
 export async function repostMessage(
   pool: SimplePool | null,
   nostrExists: boolean | null,
   keyValue: string | null,
   originalEventId: string,
   originalEventPubkey: string
-): Promise<string | null> {
+): Promise<Event | null> {
   if (!pool) return null;
   
   try {
@@ -185,7 +152,7 @@ export async function repostMessage(
       ],
     }, nostrExists, keyValue);
     await publishEvent(pool, repost);
-    return repost.pubkey;
+    return repost;
   } catch (error) {
     console.error("Error reposting message: ", error);
     return null;

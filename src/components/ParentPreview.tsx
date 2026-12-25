@@ -1,11 +1,18 @@
 import { Link } from 'react-router-dom';
 import { shortNpub, toPlainText } from '../utils/format';
+import { useMutes } from '../utils/mutes';
 import { ExtendedEvent, Metadata } from '../utils/interfaces';
 
 const IMAGE = /https?:\/\/[^\s]+\.(?:png|jpe?g|gif|webp)(?:[?#][^\s]*)?/i;
 
+/** Stands in for a note by someone the user has muted. */
+export const HiddenNote = ({ children }: { children: string }) =>
+  <p className="mb-3 p-3 rounded-xl bg-white/[0.03] border border-white/5 text-sm text-gray-500">{children}</p>;
+
 /** What a note replies to, in brief, so conversations read from the top down. */
 export default function ParentPreview({ note, author }: { note: ExtendedEvent; author: Metadata | undefined }) {
+  const isMuted = useMutes().has(note.pubkey);
+  if (isMuted) return <HiddenNote>Replying to someone you muted</HiddenNote>;
   const name = author?.name || shortNpub(note.pubkey);
   const image = note.content.match(IMAGE)?.[0];
   return (
