@@ -1,4 +1,5 @@
 import { readJson, safeSetItem } from './cachingUtils';
+import { LANGUAGES } from './language';
 import { addTopics } from './topics';
 
 /** How much each signal counts: 0 is off, 3 is high */
@@ -29,6 +30,16 @@ export interface AlgorithmSettings {
   boost: string[];
   /** Words, phrases or #hashtags to leave out */
   mute: string[];
+  /** Only notes with a photo or video */
+  mediaOnly: boolean;
+  /** Only notes in this language, going by what the author usually writes in if a note is too short to tell. Empty is any. */
+  language: string;
+  /** Rank zaps by how much was sent rather than how many people sent one */
+  zapAmounts: boolean;
+  /** People to rank higher. Private, so left out when sharing. */
+  morePeople: string[];
+  /** People to rank lower. Private, so left out when sharing. */
+  lessPeople: string[];
   /** Hex pubkeys picked by hand. When there are any, notes come only from them and byoDegrees is ignored. */
   people?: string[];
   /** When it was last saved, in milliseconds. Older saved algorithms lack it. */
@@ -49,6 +60,11 @@ export const DEFAULT_ALGORITHM: AlgorithmSettings = {
   windowHours: 24,
   boost: [],
   mute: [],
+  mediaOnly: false,
+  language: '',
+  zapAmounts: false,
+  morePeople: [],
+  lessPeople: [],
 };
 
 /** The usable pubkeys in a list, once each. One malformed entry makes relays reject the whole query. */
@@ -70,7 +86,7 @@ export function parseSettings(raw: unknown): AlgorithmSettings | null {
 
   const number = (value: unknown, min: number, max: number, fallback: number) =>
     typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
-  const flag = (value: unknown) => (typeof value === 'boolean' ? value : true);
+  const flag = (value: unknown, fallback = true) => (typeof value === 'boolean' ? value : fallback);
   const topics = (value: unknown) => (Array.isArray(value)
     ? value.filter((t): t is string => typeof t === 'string').slice(0, MAX_TOPICS).reduce(addTopics, []).slice(0, MAX_TOPICS)
     : []);
@@ -90,6 +106,11 @@ export function parseSettings(raw: unknown): AlgorithmSettings | null {
     windowHours: number(from.windowHours, 1, 168, DEFAULT_ALGORITHM.windowHours),
     boost: topics(from.boost),
     mute: topics(from.mute),
+    mediaOnly: flag(from.mediaOnly, false),
+    language: LANGUAGES.find(({ code }) => code === from.language)?.code ?? '',
+    zapAmounts: flag(from.zapAmounts, false),
+    morePeople: validPeople(from.morePeople).slice(0, MAX_PEOPLE),
+    lessPeople: validPeople(from.lessPeople).slice(0, MAX_PEOPLE),
     // Kept even when none are usable, or it would turn into everyone the user follows
     ...(Array.isArray(from.people) && { people: validPeople(from.people).slice(0, MAX_PEOPLE) }),
   };
@@ -157,4 +178,28 @@ export function deleteAlgorithm(pubkey: string, algoId: string): void {
   const state = getSyncState(pubkey);
   setAlgorithms(pubkey, getAlgorithms(pubkey).filter(a => a.algoId !== algoId),
     { ...state, deleted: { ...state.deleted, [algoId]: Date.now() }, pending: true });
+}
+
+const draftKey = (pubkey: string) => `algorithmDraft_${pubkey}`;
+
+/** Unsaved changes, kept until the tab is closed. */
+export function keepDraft(pubkey: string, draft: AlgorithmSettings): void {
+  try {
+    sessionStorage.setItem(draftKey(pubkey), JSON.stringify(draft));
+  } catch { /* they're still on screen */ }
+}
+
+export const clearDraft = (pubkey: string): void => sessionStorage.removeItem(draftKey(pubkey));
+
+/** Unsaved changes from earlier, unless the algorithm has since been changed elsewhere or deleted. */
+export function readDraft(pubkey: string): AlgorithmSettings | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey(pubkey)) ?? 'null') as AlgorithmSettings | null;
+    if (!draft) return null;
+    const isCurrent = draft.algoId === 'new'
+      || getAlgorithms(pubkey).some(({ algoId, updatedAt }) => algoId === draft.algoId && updatedAt === draft.updatedAt);
+    return isCurrent ? { ...DEFAULT_ALGORITHM, ...draft } : null;
+  } catch {
+    return null;
+  }
 }

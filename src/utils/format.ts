@@ -10,6 +10,10 @@ export function timeAgo(timestamp: number): string {
   return new Date(timestamp * 1000).toLocaleDateString();
 }
 
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+/** e.g. "1.2K" */
+export const compactNumber = (value: number): string => compact.format(value);
+
 /** Stands in for a name when someone hasn't set one. */
 export const shortNpub = (pubkey: string): string => `${nip19.npubEncode(pubkey).slice(0, 12)}...`;
 

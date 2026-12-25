@@ -1,3 +1,4 @@
+import { AdjustmentsHorizontalIcon } from '@heroicons/react/24/outline';
 import { ArrowUpIcon, XMarkIcon } from '@heroicons/react/24/solid';
 import { SimplePool } from 'nostr-tools';
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
@@ -28,7 +29,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
   const feed = useFeed({ pool, isLoggedIn, nostrExists: !!nostrExists, keyValue }, listRef);
   const {
     notes, pending: allPending, status, loadingMore, stalled, ended, pubkey, algorithm, algorithms, following, connections,
-    isPublic, reasons, metadata
+    isPublic, reasons, metadata, tuned
   } = feed.state;
   const muted = useMutes();
   const pending = allPending.filter(note => !muted.has(note.pubkey) && !muted.has(note.repostedEvent?.pubkey ?? ''));
@@ -91,7 +92,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
         </Welcome>
       )}
 
-      {algorithms.length > 0 && (
+      {pubkey && (
         <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
           {[null, ...algorithms].map(algo => (
             <button
@@ -102,6 +103,16 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
               {algo ? algo.name || 'Algorithm' : 'Following'}
             </button>
           ))}
+          <Link to="/byo-algorithm" state={{ edit: algorithm?.algoId }} className="tab flex items-center gap-1.5">
+            <AdjustmentsHorizontalIcon className="h-4 w-4" /> {algorithms.length > 0 ? 'Edit' : 'Build your own feed'}
+          </Link>
+        </div>
+      )}
+
+      {tuned && (
+        <div className="card flex items-center gap-3 p-3 mb-4 sticky top-4 z-20 shadow-lg shadow-black/40">
+          <p className="text-sm text-gray-200 flex-1 min-w-0">Your changes to "{tuned.name}" are ready.</p>
+          <button type="button" className="btn-primary text-sm" onClick={() => { feed.select(tuned); window.scrollTo(0, 0); }}>Refresh feed</button>
         </div>
       )}
 

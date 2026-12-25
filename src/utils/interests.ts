@@ -96,6 +96,23 @@ export function topicsInNote({ content, tags }: Pick<Event, 'content' | 'tags'>)
   return { tagged, mentioned };
 }
 
+const MAX_NAMED = 6;
+
+/** The topics a note mentions, in the words it used, for matching other notes that use them too. */
+export function wordsInNote({ content, tags }: Pick<Event, 'content' | 'tags'>): string[] {
+  const text = content.replace(/(https?:\/\/|nostr:)\S+/g, ' ');
+  const hashtags = [...new Set([
+    ...[...text.matchAll(/(?:^|\s)#([\p{L}\p{M}\p{N}_-]+)/gu)].map(match => match[1].toLowerCase()),
+    ...tags.filter(tag => tag[0] === 't' && tag[1]).map(tag => tag[1].toLowerCase())
+  ])].filter(tag => /\p{L}/u.test(tag));
+  const words = text.replace(/#\S+/g, ' ').toLowerCase().match(/[\p{Script=Latin}\p{N}]+/gu) ?? [];
+  const known = words.flatMap((word, i) => {
+    const pair = `${word} ${words[i + 1]}`;
+    return WORDS.has(pair) ? [pair] : WORDS.has(word) ? [word] : [];
+  });
+  return [...new Set([...known, ...hashtags])].slice(0, MAX_NAMED);
+}
+
 const MIN_SHARE = 0.05;
 
 /**

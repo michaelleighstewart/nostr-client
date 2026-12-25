@@ -459,7 +459,8 @@ const withEmoji = (text: string, emoji: Map<string, string>): React.ReactNode =>
         )}
 
         {!isPreview && (
-          <NoteActions id={id} user={user} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={() => setLocalDeleted(true)} />
+          <NoteActions id={id} user={user} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={() => setLocalDeleted(true)}
+            note={{ content, tags: event?.tags ?? hashtags.map(tag => ['t', tag]) }} />
         )}
 
         <ConnectionInfoDialog

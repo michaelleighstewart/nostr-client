@@ -1,4 +1,5 @@
 import { AlgorithmSettings, RankingWeights } from './algoStorage';
+import { LANGUAGES } from './language';
 import { isNewestFirst, isRanked } from './ranking';
 
 export const SIGNALS: { key: keyof RankingWeights; label: string }[] = [
@@ -27,15 +28,16 @@ export const LOOK_BACK = [
 
 /** Every setting in words, for someone deciding whether to share or use an algorithm. */
 export function describeAlgorithm(algorithm: AlgorithmSettings): { label: string; value: string }[] {
-  const { people, byoDegrees, weights, boost, mute, maxPerPerson, windowHours } = algorithm;
+  const { people, byoDegrees, weights, boost, mute, maxPerPerson, windowHours, mediaOnly, language, zapAmounts } = algorithm;
   const from = people
     ? `${people.length} picked ${people.length === 1 ? 'person' : 'people'}`
     : byoDegrees >= 2 ? 'People you follow, and the people they follow most' : 'People you follow';
   const order = SIGNALS.filter(({ key }) => weights[key] > 0)
-    .map(({ key, label }) => `${label.replace(' I ', ' you ')} (${LEVELS[weights[key]].toLowerCase()})`);
+    .map(({ key, label }) => `${key === 'zaps' && zapAmounts ? 'Amount zapped' : label.replace(' I ', ' you ')} (${LEVELS[weights[key]].toLowerCase()})`);
   return [
     { label: 'Notes from', value: from },
     { label: 'Includes', value: INCLUDES.filter(({ key }) => algorithm[key]).map(({ label }) => label).join(', ') },
+    { label: 'Only', value: [mediaOnly && 'With photos or video', LANGUAGES.find(({ code }) => code === language)?.label].filter(Boolean).join(', ') },
     { label: 'What matters', value: isNewestFirst(algorithm) ? 'Newest first' : order.join(', ') },
     { label: 'Shows more about', value: boost.join(', ') },
     { label: 'Hides notes about', value: mute.join(', ') },

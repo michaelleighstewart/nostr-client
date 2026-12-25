@@ -31,7 +31,7 @@ function wordPattern(topic: string): RegExp {
 }
 
 /** What a repost is of, from the copy it usually carries. */
-function subject(note: Note): Pick<Event, 'content' | 'tags'> {
+export function subject(note: Note): Pick<Event, 'content' | 'tags'> {
   if (note.kind !== 6) return note;
   try {
     const { content, tags } = JSON.parse(note.content);

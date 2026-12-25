@@ -5,7 +5,7 @@ import { Answer } from './feedLoader';
 import { ExtendedEvent } from './interfaces';
 import { getMutes } from './mutes';
 import { queryFast, queryRelay } from './relayPool';
-import { Engagement, RankedNote, eligibleNotes, needsEngagement, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
+import { Engagement, RankedNote, eligibleNotes, needsEngagement, noEngagement, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
 import { topicMatcher } from './topics';
 
 /** Counting responses takes a while, so start with the most promising notes and count the rest once those are showing */
@@ -121,8 +121,7 @@ async function loadEngagement(pool: SimplePool, notes: Event[], cache: Map<strin
   const events = await gather(pool, async ask =>
     (await Promise.all(chunk(missing, IDS_PER_REQUEST).map(ids => count(ask, ids)))).some(Boolean), known);
   const tally = tallyEngagement(events);
-  const none = { replies: new Set<string>(), reposts: new Set<string>(), likes: new Set<string>(), zaps: new Set<string>() };
-  missing.forEach(id => cache.set(id, tally.get(id) ?? none));
+  missing.forEach(id => cache.set(id, tally.get(id) ?? noEngagement()));
 }
 
 /** Ranks the most promising notes in a time window. Pass the same cache again to re-rank without asking the relays twice. */
