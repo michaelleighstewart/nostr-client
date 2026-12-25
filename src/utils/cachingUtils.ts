@@ -41,13 +41,15 @@ export function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+/** People can put anything in a profile, so whatever isn't text is left out. */
 export function normalizeMetadata(raw: any): Metadata {
+  const text = (...values: unknown[]) => values.find((value): value is string => typeof value === 'string' && value !== '') ?? '';
   return {
-    name: raw.name || raw.display_name || raw.username || '',
-    about: raw.about || '',
-    picture: raw.picture || '',
-    nip05: raw.nip05 || '',
-    lud16: raw.lud16 || '',
+    name: text(raw.name, raw.display_name, raw.username),
+    about: text(raw.about),
+    picture: text(raw.picture),
+    nip05: text(raw.nip05),
+    lud16: text(raw.lud16),
   };
 }
 

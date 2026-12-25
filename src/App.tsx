@@ -25,6 +25,7 @@ import { safeSetItem } from './utils/cachingUtils';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import Loading from './components/Loading';
+import ConnectExtension from './components/ConnectExtension';
 import { EmptyState } from './components/ui';
 import FeedPlaceholders from './components/FeedPlaceholders';
 import { getFeed } from './utils/feed';
@@ -44,6 +45,12 @@ function ScrollToTop() {
   return null;
 }
 
+/** Most extensions are there within this many milliseconds */
+const EXTENSION_WAIT = 500;
+const LATE_EXTENSION_WAIT = 5000;
+/** How long to hold the page back while an extension says who the user is */
+const CONNECT_WAIT = 1500;
+
 function PageWidth({ children }: PropsWithChildren) {
   const { pathname } = useLocation();
   return <div className={`mx-auto ${pathname === '/social-graph' ? 'max-w-4xl' : 'max-w-2xl'}`}>{children}</div>;
@@ -51,9 +58,17 @@ function PageWidth({ children }: PropsWithChildren) {
 
 function App() {
   const pool = useMemo(() => new QueuedPool(), []);
-  const [key, setKey] = useState(() => localStorage.getItem('privateKey') ?? '');
+  const [storedKey, setKey] = useState(() => localStorage.getItem('privateKey') ?? '');
   // Null while it isn't known whether there's an extension
-  const [nostrExists, setNostrExists] = useState<boolean | null>(() => (window as any).nostr ? true : null);
+  const [hasExtension, setHasExtension] = useState<boolean | null>(() => (window as any).nostr ? true : null);
+  // Extensions can be locked, or the user can say no, so having one isn't the same as being signed in
+  const [extensionKey, setExtensionKey] = useState<string | null>(null);
+  // Whether it's clear who is signed in, or has taken too long
+  const [settled, setSettled] = useState(false);
+
+  const key = storedKey || extensionKey || '';
+  /** Whether pages should sign with the extension */
+  const nostrExists = hasExtension === null ? null : !!extensionKey;
 
   const handleSetKey = useCallback((value: string) => {
     if (validatePrivateKey(value)) {
@@ -69,49 +84,74 @@ function App() {
     getFeed({ pool, isLoggedIn: hasPrivateKey, nostrExists: false, keyValue: key }).start();
   }, []);
 
-  // Extensions inject window.nostr shortly after load
+  // Extensions inject window.nostr shortly after load, and slow ones a while after
   useEffect(() => {
-    if (nostrExists !== null) return;
-    let attempts = 0;
-    const checkNostrAvailability = () => {
-      const found = !!(window as any).nostr;
-      if (found || ++attempts >= 10) {
-        setNostrExists(found);
-        clearInterval(interval);
+    if (hasExtension !== null) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let waited = 0;
+    const check = () => {
+      if ((window as any).nostr) {
+        setHasExtension(true);
+        return;
       }
+      if (waited === EXTENSION_WAIT) {
+        setHasExtension(false);
+        setSettled(true);
+      }
+      if (waited >= LATE_EXTENSION_WAIT) return;
+      waited += 50;
+      timer = setTimeout(check, 50);
     };
-    const interval = setInterval(checkNostrAvailability, 50);
-    return () => clearInterval(interval);
+    check();
+    return () => clearTimeout(timer);
+  }, []);
+
+  const connectExtension = useCallback(async (): Promise<boolean> => {
+    const answer = await getNostrPublicKeySafe();
+    const pubkey = answer && toPubkey(answer);
+    if (pubkey) setExtensionKey(pubkey);
+    setSettled(true);
+    return !!pubkey;
   }, []);
 
   useEffect(() => {
-    if (!nostrExists || key) return;
-    getNostrPublicKeySafe().then(pk => { if (pk) setKey(pk); });
-  }, [nostrExists]);
+    if (!hasExtension) return;
+    connectExtension();
+    // It may be waiting for the user, who can look around meanwhile
+    const timer = setTimeout(() => setSettled(true), CONNECT_WAIT);
+    return () => clearTimeout(timer);
+  }, [hasExtension, connectExtension]);
 
   useEffect(() => {
-    if (nostrExists === null) return;
-    if (!key) {
-      setViewer(pool, null);
+    if (hasExtension === null) return;
+    if (extensionKey || !storedKey) {
+      setViewer(pool, extensionKey);
       return;
     }
     let cancelled = false;
-    // With an extension, the key can be the public key it gave us
-    const pubkey = toPubkey(key);
-    (pubkey ? Promise.resolve(pubkey) : getUserPublicKey(nostrExists, key).catch(() => null))
+    const pubkey = toPubkey(storedKey);
+    (pubkey ? Promise.resolve(pubkey) : getUserPublicKey(false, storedKey).catch(() => null))
       .then(pk => { if (!cancelled) setViewer(pool, pk); });
     return () => { cancelled = true; };
-  }, [pool, nostrExists, key]);
+  }, [pool, hasExtension, extensionKey, storedKey]);
 
-  const isLoggedIn = nostrExists || !!key;
+  const isLoggedIn = !!key;
   // With a private key there's no need to wait and see if there's an extension too
-  const isReady = nostrExists !== null || validatePrivateKey(key);
+  const isReady = settled || validatePrivateKey(key);
 
   const requireLogin = (page: JSX.Element) => isLoggedIn ? page : (
     <div className="page">
-      <EmptyState title="Sign in to see this page">
-        <Link to="/generate-key" className="btn-primary inline-block mt-3 text-sm hover:text-white">Join or sign in</Link>
-      </EmptyState>
+      {hasExtension ? (
+        <EmptyState title="Waiting for your browser extension">
+          <p className="mb-4">It hasn't signed you in yet. It may be locked, or asking for your approval.</p>
+          <ConnectExtension connect={connectExtension} />
+          <Link to="/generate-key" className="block mt-4 text-sm">Sign in another way</Link>
+        </EmptyState>
+      ) : (
+        <EmptyState title="Sign in to see this page">
+          <Link to="/generate-key" className="btn-primary inline-block mt-3 text-sm hover:text-white">Join or sign in</Link>
+        </EmptyState>
+      )}
     </div>
   );
 
@@ -122,7 +162,7 @@ function App() {
       <div className="min-h-screen md:flex max-w-6xl mx-auto">
         <NavBar keyValue={key} setKey={handleSetKey} pool={pool} isLoggedIn={isReady ? isLoggedIn : null} />
         {/* Start pages afresh when the user signs in or out */}
-        <main key={String(isLoggedIn)} className="flex-1 min-w-0 px-4">
+        <main key={`${isLoggedIn} ${!!extensionKey}`} className="flex-1 min-w-0 px-4">
           <PageWidth>
             {!isReady ? <FeedPlaceholders /> : <Suspense fallback={<Loading vCentered={false} />}>
             <Routes>
@@ -133,7 +173,7 @@ function App() {
               <Route path="notifications" element={requireLogin(<Notifications keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="social-graph" element={requireLogin(<SocialGraph keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="messages" element={requireLogin(<Messages keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
-              <Route path="generate-key" element={<GenerateKey isLoggedIn={isLoggedIn} setKeyValue={handleSetKey} keyValue={key} pool={pool} nostrExists={nostrExists} />} />
+              <Route path="generate-key" element={<GenerateKey isLoggedIn={isLoggedIn} connectExtension={hasExtension ? connectExtension : undefined} setKeyValue={handleSetKey} keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="people-to-follow" element={requireLogin(<PeopleToFollow keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="profile/:npub/followers" element={<Followers keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="profile/:npub/following" element={<Following keyValue={key} pool={pool} nostrExists={nostrExists} />} />
