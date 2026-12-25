@@ -1,9 +1,9 @@
 import { Stack, StackProps } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import {RemovalPolicy} from 'aws-cdk-lib';
+import {Duration, RemovalPolicy} from 'aws-cdk-lib';
 import {Bucket} from 'aws-cdk-lib/aws-s3';
 import {CloudFrontWebDistribution, OriginProtocolPolicy, ViewerProtocolPolicy, ViewerCertificate} from 'aws-cdk-lib/aws-cloudfront';
-import {BucketDeployment, Source} from 'aws-cdk-lib/aws-s3-deployment';
+import {BucketDeployment, CacheControl, Source} from 'aws-cdk-lib/aws-s3-deployment';
 import {HostedZone, ARecord, RecordTarget} from "aws-cdk-lib/aws-route53";
 import {HttpsRedirect} from 'aws-cdk-lib/aws-route53-patterns';
 import {CloudFrontTarget} from 'aws-cdk-lib/aws-route53-targets';
@@ -61,12 +61,27 @@ export class NostrClientStack extends Stack {
       }]
     });
   
-    new BucketDeployment(this, "GhostcopywriteDeployment_" + props!.environmentName!, {
+    // Their names change with their contents. Old ones stay for pages opened before a release.
+    const assetsDeployment = new BucketDeployment(this, "GhostcopywriteAssetsDeployment_" + env, {
+      sources: [Source.asset("../dist")],
+      destinationBucket: siteBucket,
+      exclude: ['*'],
+      include: ['assets/*'],
+      prune: false,
+      cacheControl: [CacheControl.setPublic(), CacheControl.maxAge(Duration.days(365)), CacheControl.immutable()]
+    });
+
+    // Without this, browsers can go on showing an old version for days
+    const pageDeployment = new BucketDeployment(this, "GhostcopywriteDeployment_" + props!.environmentName!, {
       sources: [Source.asset("../dist"), Source.data('config.json', latestConfig)],
       destinationBucket: siteBucket,
+      exclude: ['assets/*'],
+      cacheControl: [CacheControl.noCache()],
       distribution: siteDistribution,
       distributionPaths: ["/*"]
     });
+    // The page must not ask for files that aren't there yet
+    pageDeployment.node.addDependency(assetsDeployment);
 
     var siteTarget = RecordTarget.fromAlias(new CloudFrontTarget(siteDistribution));
     if (env == 'prod') {

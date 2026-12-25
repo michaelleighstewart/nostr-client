@@ -27,6 +27,7 @@ import 'react-toastify/dist/ReactToastify.css';
 import Loading from './components/Loading';
 import ConnectExtension from './components/ConnectExtension';
 import { EmptyState } from './components/ui';
+import PageErrors from './components/PageErrors';
 import FeedPlaceholders from './components/FeedPlaceholders';
 import { getFeed } from './utils/feed';
 import { validatePrivateKey } from './utils/helperFunctions';
@@ -51,6 +52,12 @@ const LATE_EXTENSION_WAIT = 5000;
 /** How long to hold the page back while an extension says who the user is */
 const CONNECT_WAIT = 1500;
 
+/** One that can't be used would count as signed in, without saying as whom. */
+function readStoredKey(): string {
+  const stored = localStorage.getItem('privateKey')?.trim() ?? '';
+  return validatePrivateKey(stored) || toPubkey(stored) ? stored : '';
+}
+
 function PageWidth({ children }: PropsWithChildren) {
   const { pathname } = useLocation();
   return <div className={`mx-auto ${pathname === '/social-graph' ? 'max-w-4xl' : 'max-w-2xl'}`}>{children}</div>;
@@ -58,7 +65,7 @@ function PageWidth({ children }: PropsWithChildren) {
 
 function App() {
   const pool = useMemo(() => new QueuedPool(), []);
-  const [storedKey, setKey] = useState(() => localStorage.getItem('privateKey') ?? '');
+  const [storedKey, setKey] = useState(readStoredKey);
   // Null while it isn't known whether there's an extension
   const [hasExtension, setHasExtension] = useState<boolean | null>(() => (window as any).nostr ? true : null);
   // Extensions can be locked, or the user can say no, so having one isn't the same as being signed in
@@ -164,7 +171,7 @@ function App() {
         {/* Start pages afresh when the user signs in or out */}
         <main key={`${isLoggedIn} ${!!extensionKey}`} className="flex-1 min-w-0 px-4">
           <PageWidth>
-            {!isReady ? <FeedPlaceholders /> : <Suspense fallback={<Loading vCentered={false} />}>
+            {!isReady ? <FeedPlaceholders /> : <PageErrors><Suspense fallback={<Loading vCentered={false} />}>
             <Routes>
               <Route index element={<Home keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="edit-profile" element={requireLogin(<EditProfile keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
@@ -183,7 +190,7 @@ function App() {
               <Route path="byo-algorithm" element={requireLogin(<BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="algorithm/:naddr" element={<SharedAlgorithmPage pool={pool} isLoggedIn={isLoggedIn} />} />
             </Routes>
-            </Suspense>}
+            </Suspense></PageErrors>}
           </PageWidth>
         </main>
       </div>
