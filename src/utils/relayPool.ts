@@ -124,15 +124,28 @@ const struggling = new Set<string>();
 /** False when finding nothing says more about the relays than about what's on them. */
 export const areRelaysAnswering = (): boolean => RELAYS.some(relay => !struggling.has(relay));
 
-/** Asks one relay. Never rejects. */
-export function queryRelay(pool: SimplePool, relay: string, filter: Filter): Promise<{ events: Event[]; answered: boolean }> {
+/**
+ * Asks one relay. Never rejects. Checking a signature takes about a millisecond, which adds up over
+ * thousands of events, so ones already in `known` are reused rather than read and checked again. New ones are added to it.
+ */
+export function queryRelay(pool: SimplePool, relay: string, filter: Filter, known?: Map<string, Event>): Promise<{ events: Event[]; answered: boolean }> {
   return new Promise(resolve => {
     const events: Event[] = [];
     let finished = false;
     const askedAt = Date.now();
     const sub = pool.subscribeMany([relay], [filter], {
       maxWait: QUERY_TIMEOUT,
-      onevent: event => { events.push(event); },
+      onevent: event => {
+        events.push(event);
+        known?.set(event.id, event);
+      },
+      ...(known && {
+        alreadyHaveEvent: (id: string) => {
+          const event = known.get(id);
+          if (event) events.push(event);
+          return !!event;
+        }
+      }),
       oneose() {
         // nostr-tools also calls this when it runs out of patience
         finished = Date.now() - askedAt < QUERY_TIMEOUT;

@@ -24,6 +24,7 @@ function show(list: Pick<PeopleList, 'tags'> | null) {
   listeners.forEach(listener => listener());
 }
 
+export const getMutes = (): ReadonlySet<string> => muted;
 export const isMuted = (pubkey: string): boolean => muted.has(pubkey);
 
 export function useMutes(): ReadonlySet<string> {

@@ -45,12 +45,12 @@ export function subjectId(event: Event): string {
 }
 
 /** Notes of the kinds the algorithm includes, without deleted, unreadable, muted or repeated ones. */
-export function eligibleNotes(events: Event[], algorithm: AlgorithmSettings): Event[] {
+export function eligibleNotes(events: Event[], algorithm: AlgorithmSettings, mutedPeople: ReadonlySet<string> = new Set()): Event[] {
   const deleted = new Set(events.filter(e => e.kind === 5)
     .flatMap(e => e.tags.filter(tag => tag[0] === 'e').map(tag => `${e.pubkey}:${tag[1]}`)));
   const mutedTopics = topicMatcher(algorithm.mute);
   const included = events.filter(event => {
-    if (deleted.has(`${event.pubkey}:${event.id}`)) return false;
+    if (deleted.has(`${event.pubkey}:${event.id}`) || mutedPeople.has(event.pubkey) || mutedPeople.has(noteAuthor(event))) return false;
     if (event.kind === 6) return algorithm.byoReposts && mutedTopics(event).length === 0;
     if (event.kind !== 1 || !event.content.trim() || isMachineData(event.content)) return false;
     return (isReply(event.tags) ? algorithm.byoReplies : algorithm.byoPosts) && mutedTopics(event).length === 0;
@@ -64,26 +64,26 @@ export function eligibleNotes(events: Event[], algorithm: AlgorithmSettings): Ev
   });
 }
 
+/** Who wrote the note, rather than who reposted it. */
+export function noteAuthor(event: Event): string {
+  return (event.kind === 6 && event.tags.find(tag => tag[0] === 'p')?.[1]) || event.pubkey;
+}
+
 /**
- * Loading engagement for every note is too slow, so take everyone's newest note,
- * then everyone's second newest, and so on. Busy posters can't use up the limit.
- * Notes about a boosted topic go first.
+ * Loading every response to every note is too slow, so this picks the notes worth
+ * asking about, best first. `context` only needs to know what the people followed
+ * did, as notes they respond to are nearly always the ones that end up on top.
  */
-export function pickCandidates(notes: Event[], limit: number, boost: string[] = []): Event[] {
-  if (boost.length > 0) {
-    const boostedTopics = topicMatcher(boost);
-    const boosted = new Set(notes.filter(note => boostedTopics(note).length > 0));
-    const first = pickCandidates([...boosted], limit);
-    return [...first, ...pickCandidates(notes.filter(note => !boosted.has(note)), limit - first.length)];
-  }
-  const turns: Event[][] = [];
-  const taken = new Map<string, number>();
-  for (const note of [...notes].sort((a, b) => b.created_at - a.created_at)) {
-    const turn = taken.get(note.pubkey) ?? 0;
-    taken.set(note.pubkey, turn + 1);
-    (turns[turn] ??= []).push(note);
-  }
-  return turns.flat().slice(0, limit);
+export function pickCandidates(notes: Event[], algorithm: AlgorithmSettings, context: RankingContext, limit: number): Event[] {
+  const { weights, maxPerPerson } = algorithm;
+  const guess: AlgorithmSettings = {
+    ...algorithm,
+    // Leaves some to spare, as someone's best note may not look it yet
+    maxPerPerson: maxPerPerson * 3,
+    // Any response is a good sign, including kinds the algorithm doesn't count
+    weights: { ...weights, network: Math.max(weights.network, 2), replies: Math.max(weights.replies, 1), reposts: Math.max(weights.reposts, 1), likes: Math.max(weights.likes, 1) }
+  };
+  return rankNotes(notes, guess, context).slice(0, limit).map(({ event }) => event);
 }
 
 /** The person behind a zap; the zap event itself is signed by their wallet provider. */
@@ -119,6 +119,8 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 export interface RankingContext {
   engagement: Map<string, Engagement>;
   following: Set<string>;
+  /** People whose responses don't count */
+  mutedPeople: ReadonlySet<string>;
   /** Notes each person posted in the time window */
   postCounts: Map<string, number>;
   now: number;
@@ -133,8 +135,9 @@ export function rankNotes(notes: Event[], algorithm: AlgorithmSettings, context:
     if (newestFirst) return { event, score: event.created_at, reasons: [] };
 
     const entry = context.engagement.get(subjectId(event));
+    const author = noteAuthor(event);
     // Responding to your own note doesn't count
-    const people = (type: keyof Engagement) => [...entry?.[type] ?? []].filter(p => p !== event.pubkey);
+    const people = (type: keyof Engagement) => [...entry?.[type] ?? []].filter(p => p !== author && !context.mutedPeople.has(p));
     const replies = people('replies');
     const reposts = people('reposts');
     const likes = people('likes');
