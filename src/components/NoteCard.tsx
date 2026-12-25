@@ -10,6 +10,7 @@ import ConnectionInfoDialog from './ConnectionInfoDialog';
 import { QuestionMarkCircleIcon } from '@heroicons/react/24/solid';
 import { ArrowPathRoundedSquareIcon } from '@heroicons/react/24/outline';
 import NoteActions, { RepostMenu } from './NoteActions';
+import { HASHTAG } from '../utils/compose';
 import { loadMetadata } from '../utils/metadataLoader';
 import { timeAgo } from '../utils/format';
 import NoteImages from './NoteImages';
@@ -110,7 +111,6 @@ interface Props {
       setYoutubeVideoId(youtubeLink?.match(youtubeRegex)?.[1] ?? null);
 
       const nostrBech32Regex = /(nostr:(naddr|npub|note|nsec|nprofile|nevent)1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+)\b/g;
-      const hashtagRegex = /#(\w+)/g;
 
       const eventIdsToFetch: string[] = [];
       const pubkeysToFetch: string[] = [];
@@ -182,7 +182,7 @@ interface Props {
                 {lines.map((line, lineIndex) => (
                   <React.Fragment key={lineIndex}>
                     {lineIndex > 0 && <br />}
-                    {line.split(hashtagRegex).map((segment, segmentIndex) => {
+                    {line.split(HASHTAG).map((segment, segmentIndex) => {
                       if (segmentIndex % 2 === 1) {
                         return (
                           <Link key={segmentIndex} to={`/people-to-follow?hashtag=${segment}`}
@@ -206,6 +206,15 @@ interface Props {
 
       if (!pool) return;
 
+      // Only adds what was missing, as a change here runs this again
+      const loadProfiles = (pubkeys: string[]) => {
+        const missing = pubkeys.filter(pubkey => !metadata[pubkey]);
+        if (missing.length === 0) return;
+        loadMetadata(pool, missing).then(loaded => {
+          if (Object.keys(loaded).length > 0) setMetadata(prev => ({ ...prev, ...loaded }));
+        });
+      };
+
       const newEventIds = [...new Set(eventIdsToFetch)].filter(id => !fetchedEntityIdsRef.current.has(id));
       if (newEventIds.length > 0) {
         newEventIds.forEach(id => fetchedEntityIdsRef.current.add(id));
@@ -216,41 +225,13 @@ interface Props {
               pubkey: event.pubkey, tags: event.tags, deleted: false,
               repostedEvent: null, repliedEvent: null, rootEvent: null
             });
-            if (!metadata?.[event.pubkey]) pubkeysToFetch.push(event.pubkey);
+            loadProfiles([event.pubkey]);
           },
-          onclose() {
-            sub?.close();
-            const uncached = [...new Set(pubkeysToFetch)].filter(pk => !metadata?.[pk]);
-            if (uncached.length > 0 && pool) {
-              const metaSub = pool.subscribeManyEose(RELAYS, [{kinds: [0], authors: uncached}], {
-                onevent(e) {
-                  try {
-                    const m = JSON.parse(e.content);
-                    setMetadata(prev => ({...prev, [e.pubkey]: {name: m.name || m.display_name || m.username || 'Unknown', picture: m.picture}}));
-                  } catch {}
-                },
-                onclose() { metaSub?.close(); }
-              });
-              contentSubsRef.current.push(metaSub);
-            }
-          }
+          onclose() { sub?.close(); }
         });
         contentSubsRef.current.push(sub);
-      } else {
-        const uncached = [...new Set(pubkeysToFetch)].filter(pk => !metadata?.[pk]);
-        if (uncached.length > 0) {
-          const sub = pool.subscribeManyEose(RELAYS, [{kinds: [0], authors: uncached}], {
-            onevent(event) {
-              try {
-                const m = JSON.parse(event.content);
-                setMetadata(prev => ({...prev, [event.pubkey]: {name: m.name || m.display_name || m.username || 'Unknown', picture: m.picture}}));
-              } catch {}
-            },
-            onclose() { sub?.close(); }
-          });
-          contentSubsRef.current.push(sub);
-        }
       }
+      loadProfiles(pubkeysToFetch);
 
       if (naddrToFetch.length > 0) {
         const sub = pool.subscribeManyEose(RELAYS,

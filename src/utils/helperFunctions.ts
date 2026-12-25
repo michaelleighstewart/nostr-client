@@ -2,7 +2,7 @@ import { bech32 } from 'bech32';
 import { Buffer } from 'buffer';
 import { RELAYS } from "../utils/constants";
 import { LightningAddress } from "@getalby/lightning-tools";
-import { Event, SimplePool } from "nostr-tools";
+import { SimplePool } from "nostr-tools";
 import { getMetadataFromCache } from "./cachingUtils";
 import { API_URLS } from "./apiConstants";
 import { fetchLatest, publishEvent, signEvent } from "./relayPool";
@@ -100,7 +100,7 @@ export async function reactToPost(user: User, id: string, pool: SimplePool | nul
 }
 
 //NIP-09: https://github.com/nostr-protocol/nips/blob/master/09.md
-export async function deletePost(id: string, pool: SimplePool | null, nostrExists: boolean | null, keyValue: string | null) {
+export async function deletePost(id: string, kind: 1 | 6, pool: SimplePool | null, nostrExists: boolean | null, keyValue: string | null) {
   try {
     await publishEvent(pool, await signEvent({
       kind: 5,
@@ -108,7 +108,7 @@ export async function deletePost(id: string, pool: SimplePool | null, nostrExist
       content: "Note deleted",
       tags: [
         ['e', id],
-        ['k', '1']
+        ['k', String(kind)]
       ],
     }, nostrExists, keyValue));
     return { success: true };
@@ -131,34 +131,6 @@ export function validatePrivateKey(key: string): boolean {
     return data.length === 32;
   } catch (error) {
     return false;
-  }
-}
-
-export async function sendMessage(
-  pool: SimplePool | null,
-  nostrExists: boolean | null,
-  keyValue: string | null,
-  message: string,
-  setPosting: React.Dispatch<React.SetStateAction<boolean>>,
-  setMessage: React.Dispatch<React.SetStateAction<string>>
-): Promise<Event | null> {
-  if (!pool) return null;
-  setPosting(true);
-  try {
-    const event = await signEvent({
-      kind: 1,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [],
-      content: message,
-    }, nostrExists, keyValue);
-    await publishEvent(pool, event);
-    setMessage('');
-    return event;
-  } catch (error) {
-    console.error("Error sending message: ", error);
-    return null;
-  } finally {
-    setPosting(false);
   }
 }
 

@@ -3,11 +3,13 @@ import { BoltIcon as BoltSolidIcon, HeartIcon as HeartSolidIcon } from '@heroico
 import { SimplePool, nip19 } from 'nostr-tools';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { showCustomToast } from './CustomToast';
 import { deletePost, getZapAddress, reactToPost, repostMessage, sendZap } from '../utils/helperFunctions';
+import { removeFromFeed } from '../utils/feed';
 import { User } from '../utils/interfaces';
 import { NoteAction, addZap, getPeople, respond, useNoteStats, useViewer } from '../utils/noteStats';
-import { showCustomToast } from './CustomToast';
 import ProfilesModal from './ProfilesModal';
+import { Dialog } from './ui';
 
 interface Props {
   id: string;
@@ -43,6 +45,7 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
   const navigate = useNavigate();
   const [list, setList] = useState<PeopleList | null>(null);
   const [zapping, setZapping] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const isLoggedIn = nostrExists || !!keyValue;
   // The address comes from the author's profile, which has loaded once their name or picture changes
   const zapAddress = useMemo(() => getZapAddress(user), [user.pubkey, user.name, user.image, user.nip05]);
@@ -117,9 +120,13 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
           </MenuItem>
         )}
         {viewer === user.pubkey && (
-          <DeleteItem id={id} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={onDeleted} />
+          <MenuItem icon={<TrashIcon className="h-4 w-4" />} onClick={() => setDeleting(true)} color="text-red-400">Delete</MenuItem>
         )}
       </MoreMenu>
+
+      {deleting && (
+        <DeleteDialog id={id} kind={1} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={onDeleted} onClose={() => setDeleting(false)} />
+      )}
 
       {list && (
         <ProfilesModal npubs={listed} pool={pool} isOpen onClose={() => setList(null)} title={LIST_TITLES[list]} />
@@ -130,26 +137,52 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
 
 /** For a repost, which has nothing to respond to but can be taken back. Empty unless it's the user's own. */
 export function RepostMenu({ id, user, pool, nostrExists, keyValue, onDeleted }: Props) {
+  const [deleting, setDeleting] = useState(false);
   if (useViewer() !== user.pubkey) return null;
   return (
-    <MoreMenu>
-      <DeleteItem id={id} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={onDeleted} />
-    </MoreMenu>
+    <>
+      <MoreMenu>
+        <MenuItem icon={<TrashIcon className="h-4 w-4" />} onClick={() => setDeleting(true)} color="text-red-400">Undo repost</MenuItem>
+      </MoreMenu>
+      {deleting && (
+        <DeleteDialog id={id} kind={6} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={onDeleted} onClose={() => setDeleting(false)} />
+      )}
+    </>
   );
 }
 
-function DeleteItem({ id, pool, nostrExists, keyValue, onDeleted }: Omit<Props, 'user'>) {
+function DeleteDialog({ id, kind, pool, nostrExists, keyValue, onDeleted, onClose }: Omit<Props, 'user'> & { kind: 1 | 6; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const isRepost = kind === 6;
+
   const remove = async () => {
-    const { success } = await deletePost(id, pool, nostrExists, keyValue);
-    if (success) {
-      showCustomToast('Post deleted', 'success');
-      onDeleted();
-    } else {
-      showCustomToast('Failed to delete post', 'error');
+    setBusy(true);
+    const { success } = await deletePost(id, kind, pool, nostrExists, keyValue);
+    if (!success) {
+      showCustomToast(`Couldn't ${isRepost ? 'undo your repost' : 'delete your post'}. Please try again.`, 'error');
+      setBusy(false);
+      return;
     }
+    showCustomToast(isRepost ? 'Repost undone' : 'Post deleted', 'success');
+    onClose();
+    onDeleted();
+    removeFromFeed(id);
   };
+
   return (
-    <MenuItem icon={<TrashIcon className="h-4 w-4" />} onClick={remove} color="text-red-400">Delete</MenuItem>
+    <Dialog title={isRepost ? 'Undo this repost?' : 'Delete this post?'} onClose={onClose}>
+      <p className="text-sm text-gray-300 leading-relaxed mb-5">
+        {isRepost
+          ? 'It will be taken off your profile.'
+          : "This can't be undone. Relays are asked to remove it, but some may keep a copy."}
+      </p>
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary text-sm" onClick={onClose} autoFocus>Cancel</button>
+        <button type="button" className="btn-danger text-sm disabled:opacity-50" onClick={remove} disabled={busy}>
+          {isRepost ? (busy ? 'Undoing...' : 'Undo repost') : (busy ? 'Deleting...' : 'Delete')}
+        </button>
+      </div>
+    </Dialog>
   );
 }
 

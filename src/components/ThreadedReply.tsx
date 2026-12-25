@@ -7,7 +7,6 @@ import { useNavigate } from "react-router-dom";
 interface ThreadedReplyProps {
     reply: Reply;
     depth: number;
-    handleReplyClick: (replyId: string) => void;
     pool: SimplePool | null;
     nostrExists: boolean | null;
     keyValue: string;
@@ -18,7 +17,6 @@ interface ThreadedReplyProps {
   const ThreadedReply: React.FC<ThreadedReplyProps> = React.memo(({
     reply,
     depth,
-    handleReplyClick,
     pool,
     nostrExists,
     keyValue,
@@ -75,7 +73,6 @@ interface ThreadedReplyProps {
               hashtags: nestedReply.hashtags
             } as Reply}
             depth={depth + 1}
-            handleReplyClick={handleReplyClick}
             pool={pool}
             nostrExists={nostrExists}
             keyValue={keyValue}

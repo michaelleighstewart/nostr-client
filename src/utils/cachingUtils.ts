@@ -65,6 +65,10 @@ export function getMetadataFromCache(pubkey: string): Metadata | null {
   return cached?.data && Date.now() - cached.timestamp < CACHE_EXPIRY_TIME ? normalizeMetadata(cached.data) : null;
 }
 
+/** Everyone whose profile was seen in the last day. */
+export const getCachedProfiles = (): [string, Metadata][] =>
+  Object.entries(loadMetadataCache()).filter(([, cached]) => cached?.data).map(([pubkey, { data }]) => [pubkey, data]);
+
 export function setMetadataToCache(pubkey: string, metadata: any): void {
   const cache = loadMetadataCache();
   cache[pubkey] = { data: normalizeMetadata(metadata), timestamp: Date.now() };

@@ -1,7 +1,7 @@
-import { publishEvent, signEvent, useRelaysReady } from '../utils/relayPool';
-import React, { useState, useEffect, useRef } from 'react';
+import { useRelaysReady } from '../utils/relayPool';
+import React, { useState, useEffect } from 'react';
 import { SimplePool, Event, nip19 } from 'nostr-tools';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import NoteCard from './NoteCard';
 import { RELAYS } from '../utils/constants';
 import { loadMetadata } from '../utils/metadataLoader';
@@ -10,7 +10,8 @@ import Loading from './Loading';
 import { showCustomToast } from './CustomToast';
 import { Helmet } from 'react-helmet-async';
 import { getParentId } from '../utils/algoUtils';
-import { countEvent } from '../utils/noteStats';
+import { countEvent, useViewer } from '../utils/noteStats';
+import Composer from './Composer';
 import ThreadedReply from "./ThreadedReply";
 
 interface PostProps {
@@ -44,11 +45,11 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   const id = toEventId(idParam);
   const [post, setPost] = useState<Reply | null>(null);
   const [loading, setLoading] = useState(true);
-  const [replyContent, setReplyContent] = useState('');
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
   const [allRepliesNew, setAllRepliesNew] = useState<Record<string, Reply>>({});
   const [threadedReplies, setThreadedReplies] = useState<Record<string, Reply>>({});
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const viewer = useViewer();
+  const isLoggedIn = nostrExists || !!keyValue;
   const isPoolReady = useRelaysReady(pool);
   const [event, setEvent] = useState<ExtendedEvent | null>(null);
 
@@ -136,69 +137,18 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   
   useEffect(() => {
     if (!pool || !post) return;
-    loadMetadata(pool, [post.pubkey]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
-  }, [pool, post]);
+    loadMetadata(pool, [post.pubkey, ...(viewer ? [viewer] : [])]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
+  }, [pool, post, viewer]);
 
-  const handleReplyClick = (_replyId: string) => {
-    //window.location.href = `/note/${replyId}`;
-  };
-
-  const handleReply = async () => {
-    if (!pool || !id || !replyContent.trim()) return;
-
-    const postETags = post?.tags.filter(tag => tag[0] === 'e') ?? [];
-    const rootId = (postETags.find(tag => tag[3] === 'root') ?? postETags[0])?.[1] ?? id;
-    const participants = new Set([
-      ...(post ? [post.pubkey] : []),
-      ...(post?.tags.filter(tag => tag[0] === 'p').map(tag => tag[1]) ?? [])
-    ]);
-
-    try {
-      const signedEvent = await signEvent({
-        kind: 1,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [
-          ['e', rootId, '', 'root'],
-          ...(rootId === id ? [] : [['e', id, '', 'reply']]),
-          ...[...participants].map(pubkey => ['p', pubkey])
-        ],
-        content: replyContent,
-      }, nostrExists, keyValue);
-      await publishEvent(pool, signedEvent);
-      countEvent(signedEvent);
-      // Add the new reply to the replies state
-      const newReply: Reply = {
-        id: signedEvent.id,
-        content: replyContent,
-        pubkey: signedEvent.pubkey,
-        created_at: signedEvent.created_at,
-        replies: [],
-        tags: signedEvent.tags,
-        reactions: [],
-        hashtags: [],
-      };
-      setAllRepliesNew(prevReplies => ({ ...prevReplies, [newReply.id]: newReply }));
-      loadMetadata(pool, [newReply.pubkey]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
-      
-      setReplyContent('');
-      showCustomToast('Reply posted successfully!');
-    } catch (error) {
-      console.error('Failed to post reply:', error);
-      showCustomToast('Failed to post reply. Please try again.', 'error');
-    }
+  const addReply = (event: Event) => {
+    countEvent(event);
+    setAllRepliesNew(prevReplies => ({ ...prevReplies, [event.id]: { ...event, reactions: [], replies: [], hashtags: [] } }));
+    showCustomToast('Reply posted');
   };
 
   const handleUserClick = (userPubkey: string) => {
     const userNpub = nip19.npubEncode(userPubkey);
     navigate(`/profile/${userNpub}`);
-  };
-
-  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setReplyContent(e.target.value);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-    }
   };
 
   if (!loading && !post) {
@@ -254,25 +204,22 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         rootEvent={null}
         onUserClick={() => handleUserClick(post.pubkey)}
         />
-      <div className="card mt-8 p-4">
-        <textarea
-          ref={textareaRef}
-          value={replyContent}
-          onChange={handleTextareaChange}
-          placeholder="Write your reply..."
-          className="input-field resize-none overflow-hidden"
-          style={{ minHeight: '100px' }}
+      {viewer && pool ? (
+        <Composer
+          key={post.id}
+          replyTo={post}
+          user={{ pubkey: viewer, name: metadata[viewer]?.name || 'You', image: metadata[viewer]?.picture, nip05: metadata[viewer]?.nip05 }}
+          pool={pool}
+          nostrExists={nostrExists}
+          keyValue={keyValue}
+          onPosted={addReply}
         />
-        <div className="flex items-center space-x-2 mt-2">
-          <button 
-            className={`btn-primary mr-2 ${!replyContent.trim() ? 'opacity-50 cursor-not-allowed' : ''}`}
-            onClick={handleReply}
-            disabled={!replyContent.trim()}
-          >
-            {'Reply'}
-          </button>
+      ) : !isLoggedIn && (
+        <div className="card p-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-gray-400">Want to join in? Sign in to reply.</p>
+          <Link to="/generate-key" className="btn-primary text-sm hover:text-white">Join or sign in</Link>
         </div>
-      </div>
+      )}
       <h2 className="text-xl font-bold mt-6 mb-4">Replies</h2>
 {Object.keys(threadedReplies).length === 0 ? (
   <p>No replies yet</p>
@@ -284,7 +231,6 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         key={reply.id}
         reply={reply}
         depth={0}
-        handleReplyClick={handleReplyClick}
         pool={pool}
         nostrExists={nostrExists}
         keyValue={keyValue}
