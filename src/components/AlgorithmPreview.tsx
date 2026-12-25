@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Event, SimplePool, nip19 } from 'nostr-tools';
+import { SimplePool, nip19 } from 'nostr-tools';
 import { Link } from 'react-router-dom';
 import { FeedSource, getFeedSource } from '../utils/algoUtils';
 import { AlgorithmSettings } from '../utils/algoStorage';
 import { Metadata } from '../utils/interfaces';
 import { loadMetadata } from '../utils/metadataLoader';
 import { getFollowing } from '../utils/profileUtils';
-import { ShownNote, fetchWindow, rankWindow, takeNotes } from '../utils/rankedFeed';
-import { Engagement } from '../utils/ranking';
+import { FIRST_CANDIDATES, ShownNote, fetchActivity, rankWindow, takeNotes } from '../utils/rankedFeed';
+import { Engagement, needsEngagement } from '../utils/ranking';
 import { useRelaysReady } from '../utils/relayPool';
 
 const NOTES_SHOWN = 8;
@@ -36,7 +36,7 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
   // Kept between changes, so moving a slider re-ranks without asking the relays again
   const following = useRef<Promise<string[]>>();
   const sources = useRef(new Map<string, Promise<FeedSource>>());
-  const windows = useRef(new Map<string, Promise<Event[]>>());
+  const windows = useRef(new Map<string, ReturnType<typeof fetchActivity>>());
   const engagement = useRef(new Map<string, Engagement>());
 
   // The name doesn't affect the result
@@ -56,12 +56,12 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
           sources.current.set(sourceKey, getFeedSource(pool, algorithm, pubkey, followed));
         }
         const source = await sources.current.get(sourceKey)!;
-        const key = `${sourceKey}:${windowHours}`;
-        if (!windows.current.has(key)) windows.current.set(key, fetchWindow(pool, source.authors, windowHours));
-        const window = await windows.current.get(key)!;
+        const key = `${sourceKey}:${windowHours}:${needsEngagement(algorithm)}`;
+        if (!windows.current.has(key)) windows.current.set(key, fetchActivity(pool, algorithm, source.authors, followed));
+        const activity = await windows.current.get(key)!;
         if (cancelled) return;
 
-        const ranked = await rankWindow(pool, window, algorithm, followed, engagement.current);
+        const ranked = await rankWindow(pool, activity, algorithm, followed, engagement.current, FIRST_CANDIDATES);
         const shown = await takeNotes(pool, ranked, algorithm, NOTES_SHOWN);
         if (cancelled) return;
         setNotes(shown);

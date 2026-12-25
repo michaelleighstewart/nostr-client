@@ -10,8 +10,8 @@ import { loadMetadata } from './metadataLoader';
 import { isMachineData } from './noteUtils';
 import { getFollowedPubkeys, getUserPublicKey } from './profileUtils';
 import { getPublicFeedAuthors } from './publicFeed';
-import { attachRelated, fetchWindow, rankWindow, takeNotes } from './rankedFeed';
-import { RankedNote, isRanked } from './ranking';
+import { FIRST_CANDIDATES, attachRelated, fetchActivity, rankWindow, takeNotes } from './rankedFeed';
+import { RankedNote, isRanked, needsEngagement, subjectId } from './ranking';
 import { areRelaysAnswering, fetchLatest, queryFast, queryRelay } from './relayPool';
 
 const PAGE_SIZE = 20;
@@ -83,6 +83,8 @@ export class Feed {
   /** The page after the ones shown, fetched early so scrolling doesn't have to wait for it */
   private upcoming: Promise<ReadyPage> | null = null;
   private ranked: RankedNote[] = [];
+  /** Set while the notes further down a ranked feed are still being worked out */
+  private ranking: Promise<void> | null = null;
   private source: FeedSource | null = null;
   /** Goes up with each load, so results for a feed the user has left are dropped */
   private loadId = 0;
@@ -170,6 +172,7 @@ export class Feed {
     this.loader = null;
     this.upcoming = null;
     this.ranked = [];
+    this.ranking = null;
     this.through = Infinity;
     this.set({ status: 'loading', loadingMore: false, stalled: false, ended: false });
 
@@ -203,13 +206,24 @@ export class Feed {
       this.set({ notes: this.state.notes.filter(note => included.has(note.pubkey)) });
 
       if (ranked) {
-        const window = await fetchWindow(pool, authors, algorithm.windowHours);
-        const notes = await rankWindow(pool, window, algorithm, [...this.state.following], new Map());
+        const following = [...this.state.following];
+        const activity = await fetchActivity(pool, algorithm, authors, following);
+        const engagement = new Map();
+        const notes = await rankWindow(pool, activity, algorithm, following, engagement, FIRST_CANDIDATES);
         if (!isCurrent()) return;
         this.ranked = notes;
         this.set({ notes: [], pending: [] });
         await this.showRanked(algorithm, isCurrent);
-        if (isCurrent()) this.set({ status: 'ready' });
+        if (!isCurrent()) return;
+        if (needsEngagement(algorithm)) {
+          this.set({ ended: false });
+          this.ranking = rankWindow(pool, activity, algorithm, following, engagement).then(all => {
+            if (!isCurrent()) return;
+            this.ranked = this.leaveOutShown(all, algorithm);
+            this.ranking = null;
+          });
+        }
+        this.set({ status: 'ready' });
         return;
       }
 
@@ -340,7 +354,23 @@ export class Feed {
     return page;
   }
 
+  /** What's left to show of a new ranking, given what is on screen from an earlier one. */
+  private leaveOutShown(ranked: RankedNote[], { maxPerPerson }: AlgorithmSettings): RankedNote[] {
+    const shown = new Set(this.state.notes.flatMap(note => [note.id, note.repostedEvent?.id ?? note.id]));
+    const perPerson = new Map<string, number>();
+    const add = (person: string) => {
+      const count = (perPerson.get(person) ?? 0) + 1;
+      perPerson.set(person, count);
+      return count;
+    };
+    this.state.notes.forEach(note => add(note.pubkey));
+    return ranked.filter(({ event }) =>
+      !shown.has(event.id) && !shown.has(subjectId(event)) && (!maxPerPerson || add(event.pubkey) <= maxPerPerson));
+  }
+
   private async showRanked(algorithm: AlgorithmSettings, isCurrent: () => boolean) {
+    await this.ranking;
+    if (!isCurrent()) return;
     const next = await takeNotes(this.viewer.pool, this.ranked, algorithm, PAGE_SIZE);
     if (!isCurrent()) return;
     const notes = next.map(({ note }) => note);
