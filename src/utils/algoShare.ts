@@ -2,9 +2,12 @@ import { Event, SimplePool, nip19 } from 'nostr-tools';
 import { AlgorithmSettings, parseSettings } from './algoStorage';
 import { APP_DATA_KIND, Account } from './algoSync';
 import { RELAYS } from './constants';
-import { fetchLatest, publishEvent, signEvent } from './relayPool';
+import { areRelaysAnswering, fetchLatest, publishEvent, queryFast, signEvent } from './relayPool';
 
 const SHARED_PREFIX = 'ghostcopywrite:shared-algorithm:';
+/** Marks the ones their owners want listed */
+const GALLERY_TAG = 'ghostcopywrite-algorithm';
+const GALLERY_SIZE = 200;
 
 export interface SharedAlgorithm {
   /** Null once the owner has stopped sharing it */
@@ -55,21 +58,53 @@ async function publish(account: Account, algoId: string, content: string, tags: 
 }
 
 /** Publishes the algorithm for anyone to read, replacing the copy shared before. */
-export const shareAlgorithm = (account: Account, algorithm: AlgorithmSettings, previous: SharedAlgorithm | null) =>
+export const shareAlgorithm = (account: Account, algorithm: AlgorithmSettings, previous: SharedAlgorithm | null, listed: boolean) =>
   publish(account, algorithm.algoId, publicSettings(algorithm), [
     ['title', algorithm.name],
-    ['alt', `A feed algorithm for Ghostcopywrite: ${algorithm.name}`]
+    ['alt', `A feed algorithm for Ghostcopywrite: ${algorithm.name}`],
+    ...(listed ? [['t', GALLERY_TAG]] : [])
   ], previous);
 
 /** Replaces the public copy with an empty one, which more relays act on than a request to delete. */
 export const stopSharing = (account: Account, algoId: string, previous: SharedAlgorithm | null) =>
   publish(account, algoId, '', [], previous);
 
-export function shareLink(pubkey: string, algoId: string): string {
-  const naddr = nip19.naddrEncode({
-    kind: APP_DATA_KIND, pubkey, identifier: SHARED_PREFIX + algoId, relays: RELAYS.slice(0, 2)
+const pathTo = (pubkey: string, identifier: string) =>
+  `/algorithm/${nip19.naddrEncode({ kind: APP_DATA_KIND, pubkey, identifier, relays: RELAYS.slice(0, 2) })}`;
+
+export const shareLink = (pubkey: string, algoId: string): string => window.location.origin + pathTo(pubkey, SHARED_PREFIX + algoId);
+
+const identifierOf = (event: Event) => event.tags.find(tag => tag[0] === 'd')?.[1] ?? '';
+
+/** The page of a shared algorithm. */
+export const sharePath = (event: Event): string => pathTo(event.pubkey, identifierOf(event));
+
+export const isListed = ({ event }: SharedAlgorithm): boolean => event.tags.some(tag => tag[0] === 't' && tag[1] === GALLERY_TAG);
+
+export interface GalleryEntry extends SharedAlgorithm {
+  algorithm: AlgorithmSettings;
+}
+
+/** Shared algorithms that their owners chose to list. Throws if no relay could say. */
+export async function fetchGallery(pool: SimplePool): Promise<GalleryEntry[]> {
+  const found = (await queryFast(pool, { kinds: [APP_DATA_KIND], '#t': [GALLERY_TAG], limit: GALLERY_SIZE }))
+    .filter(event => identifierOf(event).startsWith(SHARED_PREFIX));
+  if (found.length === 0) {
+    if (!areRelaysAnswering()) throw new Error('No relay answered');
+    return [];
+  }
+  // A relay can still have a version from before its owner changed it or stopped sharing
+  const current = await queryFast(pool, {
+    kinds: [APP_DATA_KIND], authors: [...new Set(found.map(({ pubkey }) => pubkey))], '#d': [...new Set(found.map(identifierOf))]
   });
-  return `${window.location.origin}/algorithm/${naddr}`;
+  const newest = new Map<string, Event>();
+  for (const event of [...found, ...current]) {
+    const address = `${event.pubkey}:${identifierOf(event)}`;
+    const other = newest.get(address);
+    if (!other || event.created_at > other.created_at) newest.set(address, event);
+  }
+  return [...newest.values()].map(parseShared)
+    .filter((shared): shared is GalleryEntry => !!shared.algorithm && isListed(shared));
 }
 
 /** Loads what a share link points at. Null if the link isn't one of ours or nothing is there. */

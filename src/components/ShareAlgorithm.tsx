@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import AlgorithmDetails from './AlgorithmDetails';
 import { showCustomToast } from './CustomToast';
 import { AlgorithmSettings } from '../utils/algoStorage';
-import { SharedAlgorithm, isUpToDate, shareAlgorithm, shareLink, stopSharing } from '../utils/algoShare';
+import { SharedAlgorithm, isListed, isUpToDate, shareAlgorithm, shareLink, stopSharing } from '../utils/algoShare';
 import { Account } from '../utils/algoSync';
 
 interface Props {
@@ -19,6 +19,8 @@ interface Props {
 const ShareAlgorithm: React.FC<Props> = ({ algorithm, hasUnsavedChanges, account, shared, onChange }) => {
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const isInGallery = !!shared?.algorithm && isListed(shared);
+  const [listed, setListed] = useState(true);
 
   const published = shared?.algorithm;
   const outdated = !!published && !isUpToDate(published, algorithm);
@@ -66,9 +68,13 @@ const ShareAlgorithm: React.FC<Props> = ({ algorithm, hasUnsavedChanges, account
           </p>
           <p className="font-semibold mb-2 break-words">{algorithm.name}</p>
           <AlgorithmDetails algorithm={algorithm} />
+          <label className="flex items-start gap-2 text-sm text-gray-300 cursor-pointer mt-4">
+            <input type="checkbox" checked={listed} onChange={event => setListed(event.target.checked)} className="h-4 w-4 mt-0.5 accent-violet-500" />
+            List it in the gallery, where anyone can find it
+          </label>
           <div className="flex gap-3 mt-5">
             <button
-              onClick={() => run(() => shareAlgorithm(account, algorithm, shared ?? null), 'Algorithm shared', "Couldn't share the algorithm")}
+              onClick={() => run(() => shareAlgorithm(account, algorithm, shared ?? null, listed), 'Algorithm shared', "Couldn't share the algorithm")}
               className="btn-primary text-sm disabled:opacity-50"
               disabled={busy || hasUnsavedChanges}
             >
@@ -82,16 +88,26 @@ const ShareAlgorithm: React.FC<Props> = ({ algorithm, hasUnsavedChanges, account
           <p className="text-sm text-gray-400 mb-4">
             {!published && 'Give others a link to use this algorithm with the people they follow.'}
             {outdated && "You've changed this algorithm since sharing it. The link still has the old version."}
-            {published && !outdated && 'The link has your latest saved version.'}
+            {published && !outdated && `The link has your latest saved version.${isInGallery ? ' It\'s also in the gallery.' : ''}`}
           </p>
           <div className="flex flex-wrap gap-3">
             {(!published || outdated) && (
               <button
-                onClick={() => setReviewing(true)}
+                onClick={() => { setListed(published ? isInGallery : true); setReviewing(true); }}
                 className="btn-secondary text-sm disabled:opacity-50"
                 disabled={shared === undefined || hasUnsavedChanges || busy}
               >
                 {published ? 'Update shared copy' : 'Share'}
+              </button>
+            )}
+            {published && !outdated && (
+              <button
+                onClick={() => run(() => shareAlgorithm(account, algorithm, shared, !isInGallery),
+                  isInGallery ? 'Removed from the gallery' : 'Added to the gallery', "Couldn't update the gallery")}
+                className="btn-secondary text-sm disabled:opacity-50"
+                disabled={busy || hasUnsavedChanges}
+              >
+                {isInGallery ? 'Remove from gallery' : 'List in gallery'}
               </button>
             )}
             {published && (
