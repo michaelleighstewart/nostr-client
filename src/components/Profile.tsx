@@ -7,7 +7,7 @@ import { ExtendedEvent, Metadata } from "../utils/interfaces";
 import { nip19 } from "nostr-tools";
 import Loading from "./Loading";
 import NoteCard from "./NoteCard";
-import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon, PencilSquareIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline';
+import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon, PencilSquareIcon, ClipboardDocumentIcon, SpeakerWaveIcon, SpeakerXMarkIcon } from '@heroicons/react/24/outline';
 import { fetchData } from "../utils/noteUtils";
 import NewMessageDialog from "./NewMessageDialog";
 import { Helmet } from 'react-helmet-async';
@@ -19,6 +19,7 @@ import { RELAYS } from "../utils/constants";
 import ProfileEditor from "./ProfileEditor";
 import { showCustomToast } from "./CustomToast";
 import { useLayoutEffect } from "react";
+import { setMuted, useMutes } from "../utils/mutes";
 import { handleFollowUnfollow } from "../utils/followUtils";
 
 interface ProfileProps {
@@ -61,6 +62,9 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     const poolRef = useRef(pool);
     const keyValueRef = useRef(keyValue);
     const isPoolReady = useRelaysReady(pool);
+
+    const muted = useMutes();
+    const [changingMute, setChangingMute] = useState(false);
 
     const { npub } = useParams<{ npub: string }>();
     const navigate = useNavigate();
@@ -163,16 +167,15 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                 if (!cancelled) setFollowingCount(getFollowedPubkeys(contacts).length);
             });
 
+            const showFollowers = (count: string) => { if (!cancelled) setFollowersCount(count); };
+            countFollowers(pool, fetchedPubkey, showFollowers).then(showFollowers);
+
             const filter = { kinds: [1, 5, 6], authors: [fetchedPubkey], limit: 5 };
             let newEvents = await fetchData(pool, 0, false, 0, isLoggedIn ?? false, nostrExists ?? false, keyValue ?? "",
                 setLoading, setLoadingMore, setError, setStreamedEvents, [], repostEvents, replyEvents, setLastFetchedTimestamp, 
                 setDeletedNoteIds, setUserPublicKey, setInitialLoadComplete, filter, handleEventReceived, defaultAlgorithm, false);
             if (cancelled) return;
             setLoadingPosts(false);
-            // Slowest query on the page, so it goes after the profile and posts
-            countFollowers(pool, fetchedPubkey).then(count => {
-                if (!cancelled) setFollowersCount(count);
-            });
             setStreamedEvents(prevEvents => {
                 const combinedEvents = prevEvents.concat(newEvents || []);
                 return combinedEvents
@@ -212,6 +215,12 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             setIsFollowing(true);
         }
     }
+
+    const toggleMute = async () => {
+        setChangingMute(true);
+        await setMuted({ pool, nostrExists, keyValue }, pubkey, profileData?.name || 'them', !muted.has(pubkey));
+        setChangingMute(false);
+    };
 
     const handleLoadMore = async () => {
         if (!pool) return;
@@ -401,7 +410,13 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                                 Edit profile
                             </button>
                         )}
-                        {isLoggedIn && !isOwnProfile && <div className="flex gap-2">
+                        {isOwnProfile && muted.size > 0 && (
+                            <Link to="/muted" className="mt-3 text-sm text-gray-400 hover:text-white">Muted people ({muted.size})</Link>
+                        )}
+                        {isLoggedIn && !isOwnProfile && muted.has(pubkey) && (
+                            <p className="text-sm text-gray-400 mb-3">You've muted this person, so you only see their notes here.</p>
+                        )}
+                        {isLoggedIn && !isOwnProfile && <div className="flex flex-wrap justify-center gap-2">
                             {!isFollowing ? (
                                 <button onClick={handleFollow} className="btn-primary flex items-center gap-2 text-sm">
                                     <UserPlusIcon className="h-4 w-4" />
@@ -416,6 +431,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                             <button onClick={() => setIsMessageDialogOpen(true)} className="btn-secondary flex items-center gap-2 text-sm">
                                 <ChatBubbleLeftRightIcon className="h-4 w-4" />
                                 Message
+                            </button>
+                            <button onClick={toggleMute} disabled={changingMute} className="btn-ghost flex items-center gap-2 text-sm px-3 disabled:opacity-50">
+                                {muted.has(pubkey) ? <SpeakerWaveIcon className="h-4 w-4" /> : <SpeakerXMarkIcon className="h-4 w-4" />}
+                                {muted.has(pubkey) ? 'Unmute' : 'Mute'}
                             </button>
                         </div>}
                     </div>

@@ -35,18 +35,25 @@ export async function getUserPublicKey(nostrExists: boolean, keyValue: string | 
 export const MAX_FOLLOWERS = 200;
 const COUNT_TIMEOUT = 8000;
 
-/** Follower total as display text, e.g. "23686", or "200+" when relays can't count. */
-export async function countFollowers(pool: SimplePool, pubkey: string): Promise<string> {
-  const counts = await Promise.all(RELAYS.map(async url => {
+/**
+ * Follower total as display text, e.g. "23,686", or "200+" when relays can't count.
+ * Each relay only knows some of them, so `onProgress` gets the highest so far.
+ */
+export async function countFollowers(pool: SimplePool, pubkey: string, onProgress: (count: string) => void): Promise<string> {
+  let highest = 0;
+  await Promise.all(RELAYS.map(async url => {
     // nostr-tools 2.3.2 types this as Filter[] but sends the value as is, and relays want a bare filter
     const filter = { kinds: [3], '#p': [pubkey] } as unknown as Filter[];
     const count = pool.ensureRelay(url).then(relay => relay.count(filter, {}));
     // Relays without NIP-45 support never answer
     const timeout = new Promise<number>(resolve => setTimeout(() => resolve(0), COUNT_TIMEOUT));
-    return Promise.race([count, timeout]).catch(() => 0);
+    const found = await Promise.race([count, timeout]).catch(() => 0);
+    if (found > highest) {
+      highest = found;
+      onProgress(`${highest.toLocaleString()}+`);
+    }
   }));
-  const highest = Math.max(...counts);
-  if (highest > 0) return String(highest);
+  if (highest > 0) return highest.toLocaleString();
 
   const followers = await getFollowers(pool, pubkey);
   return followers.length >= MAX_FOLLOWERS ? `${MAX_FOLLOWERS}+` : String(followers.length);

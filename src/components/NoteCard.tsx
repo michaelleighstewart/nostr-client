@@ -14,7 +14,9 @@ import { HASHTAG } from '../utils/compose';
 import { loadMetadata } from '../utils/metadataLoader';
 import { timeAgo } from '../utils/format';
 import NoteImages from './NoteImages';
-import ParentPreview from './ParentPreview';
+import ParentPreview, { HiddenNote } from './ParentPreview';
+import { useMutes } from '../utils/mutes';
+import { Avatar } from './ui';
 import AudioEmbed from "./AudioEmbed";
 
 interface Props {
@@ -41,6 +43,16 @@ interface Props {
     expanded?: boolean;
   }
 
+/** Swaps :names: for the note's own emoji pictures (NIP-30). */
+const withEmoji = (text: string, emoji: Map<string, string>): React.ReactNode =>
+  emoji.size === 0 ? text : text.split(/:([\w-]+):/).map((part, index) => {
+    if (index % 2 === 0) return part;
+    const url = emoji.get(part);
+    return url
+      ? <img key={index} src={url} alt={`:${part}:`} title={`:${part}:`} loading="lazy" className="inline-block h-6 w-6 object-contain align-text-bottom" />
+      : `:${part}:`;
+  });
+
   const NoteCard = React.memo(function NoteCard({
     id,
     event,
@@ -62,6 +74,7 @@ interface Props {
     referencedNoteInput,
     expanded = false
   }: Props) {
+    const muted = useMutes();
     const [localDeleted, setLocalDeleted] = useState(deleted);
     const [userNpub, setUserNpub] = useState<string>('');
     const [imageUrls, setImageUrls] = useState<string[]>([]);
@@ -111,6 +124,8 @@ interface Props {
       setYoutubeVideoId(youtubeLink?.match(youtubeRegex)?.[1] ?? null);
 
       const nostrBech32Regex = /(nostr:(naddr|npub|note|nsec|nprofile|nevent)1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+)\b/g;
+
+      const emoji = new Map(event?.tags.filter(tag => tag[0] === 'emoji' && /^https:/.test(tag[2] ?? '')).map(tag => [tag[1], tag[2]]));
 
       const eventIdsToFetch: string[] = [];
       const pubkeysToFetch: string[] = [];
@@ -191,7 +206,7 @@ interface Props {
                           </Link>
                         );
                       }
-                      return segment;
+                      return withEmoji(segment, emoji);
                     })}
                   </React.Fragment>
                 ))}
@@ -329,23 +344,9 @@ interface Props {
         {/* Header */}
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-3 min-w-0">
-            {user.image ? (
-              <Link to={`/profile/${userNpub}`} className="flex-shrink-0">
-                <img
-                  src={user.image}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  className="w-10 h-10 rounded-full object-cover ring-1 ring-white/10"
-                />
-              </Link>
-            ) : (
-              <Link to={`/profile/${userNpub}`} className="flex-shrink-0 w-10 h-10 rounded-full bg-violet-600/20 flex items-center justify-center">
-                <span className="text-violet-400 text-sm font-bold">
-                  {(user.name || '?')[0]?.toUpperCase()}
-                </span>
-              </Link>
-            )}
+            <Link to={`/profile/${userNpub}`} className="flex-shrink-0" aria-label={`${user.name || 'Unknown'}'s profile`}>
+              <Avatar src={user.image} name={user.name} />
+            </Link>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Link to={`/profile/${userNpub}`} className="text-sm font-semibold text-white hover:text-violet-400 truncate transition-colors">
@@ -402,7 +403,8 @@ interface Props {
         )}
 
         {/* Quoted note */}
-        {referencedNote && (
+        {referencedNote && muted.has(referencedNote.pubkey) && <HiddenNote>A note by someone you muted</HiddenNote>}
+        {referencedNote && !muted.has(referencedNote.pubkey) && (
           <div className="mb-3">
             <NoteCard
               id={referencedNote.id}

@@ -3,6 +3,7 @@ import React, { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { FeedState } from "../utils/feed";
 import { ConnectionInfo, ExtendedEvent, Metadata } from "../utils/interfaces";
+import { useMutes } from "../utils/mutes";
 import NoteCard from "./NoteCard";
 
 interface Props extends Pick<FeedState, 'notes' | 'metadata' | 'following' | 'connections' | 'reasons'> {
@@ -14,9 +15,11 @@ interface Props extends Pick<FeedState, 'notes' | 'metadata' | 'following' | 'co
 const shortName = (pubkey: string) => `${nip19.npubEncode(pubkey).slice(0, 12)}...`;
 
 export default function NotesList({ notes, metadata, following, connections, reasons, pool, nostrExists, keyValue }: Props) {
+    const muted = useMutes();
+    const visible = notes.filter(note => !muted.has(note.pubkey) && !muted.has(note.repostedEvent?.pubkey ?? ''));
     return (
         <div className="w-full space-y-3">
-            {notes.map(note => {
+            {visible.map(note => {
                 const via = following.has(note.pubkey) ? undefined : connections.get(note.pubkey);
                 return (
                     <ListedNote

@@ -2,6 +2,7 @@ import { Event, Filter, SimplePool } from 'nostr-tools';
 import { useEffect, useState } from 'react';
 import { getParentId } from './algoUtils';
 import { safeSetItem } from './cachingUtils';
+import { isMuted } from './mutes';
 import { getZapRequest } from './noteStats';
 import { isMachineData } from './noteUtils';
 import { queryFast } from './relayPool';
@@ -23,6 +24,9 @@ export function isAlertFor(event: Event, pubkey: string): boolean {
   if (event.kind === 1) return !isMachineData(event.content);
   return true;
 }
+
+/** Zaps are signed by a wallet service, with the sender's request inside. */
+export const getSender = (event: Event): string => (event.kind === 9735 ? getZapRequest(event)?.pubkey : undefined) ?? event.pubkey;
 
 export type AlertType = 'reply' | 'mention' | 'like' | 'repost' | 'zap';
 
@@ -118,11 +122,11 @@ export function useUnread(pool: SimplePool | null, pubkey: string | null): { ale
       const since = now() - DAY;
       const [alerts, messages] = await Promise.all([
         queryFast(pool, { ...alertFilter(pubkey), since, limit: 30 }),
-        queryFast(pool, { kinds: [4], '#p': [pubkey], since, limit: 5 })
+        queryFast(pool, { kinds: [4], '#p': [pubkey], since, limit: 20 })
       ]);
       if (cancelled) return;
       const newest = (events: Event[]) => Math.max(0, ...events.map(event => event.created_at));
-      latest = { alerts: newest(alerts.filter(event => isAlertFor(event, pubkey))), messages: newest(messages) };
+      latest = { alerts: newest(alerts.filter(event => isAlertFor(event, pubkey) && !isMuted(getSender(event)))), messages: newest(messages.filter(event => !isMuted(event.pubkey))) };
       update();
       timer = setTimeout(check, CHECK_INTERVAL);
     };

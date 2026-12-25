@@ -9,6 +9,7 @@ import { validatePrivateKey } from '../utils/helperFunctions';
 import { Metadata } from '../utils/interfaces';
 import { decryptMessage } from '../utils/messageUtils';
 import { loadMetadata } from '../utils/metadataLoader';
+import { useMutes } from '../utils/mutes';
 import { useViewer } from '../utils/noteStats';
 import { queryRelay } from '../utils/relayPool';
 import NewMessageDialog from './NewMessageDialog';
@@ -22,6 +23,7 @@ interface MessagesProps {
 
 export default function Messages({ keyValue, pool, nostrExists }: MessagesProps) {
   const viewer = useViewer();
+  const muted = useMutes();
   const [events, setEvents] = useState<Map<string, Event>>(new Map());
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [profiles, setProfiles] = useState<Record<string, Metadata>>({});
@@ -52,10 +54,10 @@ export default function Messages({ keyValue, pool, nostrExists }: MessagesProps)
     const latest = new Map<string, Event>();
     for (const event of events.values()) {
       const other = event.pubkey === viewer ? event.tags.find(tag => tag[0] === 'p')?.[1] : event.pubkey;
-      if (other && /^[0-9a-f]{64}$/.test(other) && (latest.get(other)?.created_at ?? 0) < event.created_at) latest.set(other, event);
+      if (other && !muted.has(other) && /^[0-9a-f]{64}$/.test(other) && (latest.get(other)?.created_at ?? 0) < event.created_at) latest.set(other, event);
     }
     return [...latest].sort((a, b) => b[1].created_at - a[1].created_at);
-  }, [events, viewer]);
+  }, [events, viewer, muted]);
 
   const people = conversations.map(([pubkey]) => pubkey).join();
   useEffect(() => {

@@ -20,12 +20,15 @@ export function Avatar({ src, name, size = 'md' }: { src?: string; name?: string
   );
 }
 
+/** Names the browser tab. */
+export const PageTitle = ({ title }: { title: string }) => <Helmet><title>{`${title} | Ghostcopywrite`}</title></Helmet>;
+
 /** The heading of a page, which also names the browser tab. */
 export function PageHeader({ title, back, children }: { title: string; back?: boolean; children?: ReactNode }) {
   const navigate = useNavigate();
   return (
     <header className="flex items-center gap-3 mb-4 min-h-10">
-      <Helmet><title>{`${title} | Ghostcopywrite`}</title></Helmet>
+      <PageTitle title={title} />
       {back && (
         <button type="button" onClick={() => navigate(-1)} aria-label="Back" className="btn-ghost p-2 -ml-2">
           <ArrowLeftIcon className="h-5 w-5" />

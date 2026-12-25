@@ -1,17 +1,20 @@
-import { useRelaysReady } from '../utils/relayPool';
-import React, { useState, useEffect } from 'react';
+import { queryFast, useRelaysReady } from '../utils/relayPool';
+import React, { useState, useEffect, useMemo } from 'react';
 import { SimplePool, Event, nip19 } from 'nostr-tools';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import NoteCard from './NoteCard';
 import { RELAYS } from '../utils/constants';
 import { loadMetadata } from '../utils/metadataLoader';
 import { ExtendedEvent, Metadata, Reaction } from '../utils/interfaces';
+import { shortNpub } from '../utils/format';
 import Loading from './Loading';
 import { showCustomToast } from './CustomToast';
 import { Helmet } from 'react-helmet-async';
 import { getParentId } from '../utils/algoUtils';
+import { useMutes } from '../utils/mutes';
 import { countEvent, useViewer } from '../utils/noteStats';
 import Composer from './Composer';
+import { PageTitle } from './ui';
 import ThreadedReply from "./ThreadedReply";
 
 interface PostProps {
@@ -40,9 +43,16 @@ const toEventId = (id: string | undefined): string | undefined => {
   return id;
 };
 
-const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
+/** Starts afresh for each note, so nothing is left over from the one before. */
+const Note: React.FC<PostProps> = props => {
   const { id: idParam } = useParams<{ id: string }>();
   const id = toEventId(idParam);
+  return <NotePage key={id} {...props} id={id} />;
+};
+
+const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nostrExists, keyValue, id }) => {
+  const muted = useMutes();
+  const [parent, setParent] = useState<ExtendedEvent | null>(null);
   const [post, setPost] = useState<Reply | null>(null);
   const [loading, setLoading] = useState(true);
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
@@ -140,6 +150,19 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
     loadMetadata(pool, [post.pubkey, ...(viewer ? [viewer] : [])]).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
   }, [pool, post, viewer]);
 
+  // What this replies to, so opening a reply doesn't lose the conversation
+  const parentId = post ? getParentId(post.tags) : undefined;
+  const rootId = post?.tags.find(tag => tag[0] === 'e' && tag[3] === 'root')?.[1];
+  useEffect(() => {
+    if (!pool || !parentId || !/^[0-9a-f]{64}$/.test(parentId)) return;
+    let cancelled = false;
+    queryFast(pool, { ids: [parentId] }, found => found > 0).then(([found]) => {
+      if (!cancelled && found) setParent({ ...found, deleted: false, repostedEvent: null, repliedEvent: null, rootEvent: null });
+    });
+    return () => { cancelled = true; };
+  }, [pool, parentId]);
+  const shownEvent = useMemo(() => event && { ...event, repliedEvent: parent }, [event, parent]);
+
   const addReply = (event: Event) => {
     countEvent(event);
     setAllRepliesNew(prevReplies => ({ ...prevReplies, [event.id]: { ...event, reactions: [], replies: [], hashtags: [] } }));
@@ -154,6 +177,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   if (!loading && !post) {
     return (
       <div className="card p-8 mt-4 text-center">
+        <PageTitle title="Note not found" />
         <p className="text-sm text-gray-500">This note couldn't be found on any connected relay.</p>
       </div>
     );
@@ -163,7 +187,8 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
     return <div className="h-screen"><Loading vCentered={false} /></div>;
   }
 
-  const title = `Note by ${metadata[post.pubkey]?.name || post.pubkey.slice(0, 8)} on Ghostcopywrite`;
+  const visibleReplies = Object.values(threadedReplies).filter(reply => !muted.has(reply.pubkey));
+  const title = `Note by ${metadata[post.pubkey]?.name || shortNpub(post.pubkey)} on Ghostcopywrite`;
   const description = post.content.slice(0, 200) + (post.content.length > 200 ? '...' : '');
   const url = `https://ghostcopywrite.com/note/${id}`;
   const image = metadata[post.pubkey]?.picture || 'https://ghostcopywrite.com/ostrich.png';
@@ -171,6 +196,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
   return (
     <div className="space-y-4 page">
         <Helmet>
+          <title>{title}</title>
           <meta name="description" content={description} />
           <meta property="og:title" content={title} />
           <meta property="og:description" content={description} />
@@ -179,16 +205,19 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
           <meta property="og:image" content={image} />
           <meta name="twitter:card" content="summary_large_image" />
       </Helmet>
+      {rootId && rootId !== parentId && rootId !== id && (
+        <Link to={`/note/${rootId}`} className="block text-sm text-violet-400 hover:text-violet-300">See the start of this conversation</Link>
+      )}
       <NoteCard
         referencedNoteInput={null}
         isPreview={false}
         expanded
         id={post.id}
-        event={event}
+        event={shownEvent}
         content={post.content}
         user={{
           pubkey: post.pubkey,
-          name: metadata[post.pubkey]?.name || '',
+          name: metadata[post.pubkey]?.name || shortNpub(post.pubkey),
           image: metadata[post.pubkey]?.picture || '',
           nip05: metadata[post.pubkey]?.nip05 || '',
         }}
@@ -199,7 +228,7 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         keyValue={keyValue}
         deleted={false}
         repostedEvent={null}
-        repliedEvent={null}
+        repliedEvent={parent}
         connectionInfo={null}
         rootEvent={null}
         onUserClick={() => handleUserClick(post.pubkey)}
@@ -221,10 +250,10 @@ const Note: React.FC<PostProps> = ({ pool, nostrExists, keyValue }) => {
         </div>
       )}
       <h2 className="text-xl font-bold mt-6 mb-4">Replies</h2>
-{Object.keys(threadedReplies).length === 0 ? (
+{visibleReplies.length === 0 ? (
   <p>No replies yet</p>
 ) : (
-  Object.values(threadedReplies)
+  visibleReplies
     .sort((a, b) => a.created_at - b.created_at)
     .map(reply => (
       <ThreadedReply

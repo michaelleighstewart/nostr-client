@@ -1,14 +1,16 @@
-import { ArrowPathRoundedSquareIcon, BoltIcon, ChatBubbleOvalLeftIcon, EllipsisHorizontalIcon, HandThumbDownIcon, HeartIcon, TrashIcon } from '@heroicons/react/24/outline';
+import { ArrowPathRoundedSquareIcon, BoltIcon, ChatBubbleOvalLeftIcon, EllipsisHorizontalIcon, FlagIcon, HandThumbDownIcon, HeartIcon, SpeakerWaveIcon, SpeakerXMarkIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { BoltIcon as BoltSolidIcon, HeartIcon as HeartSolidIcon } from '@heroicons/react/24/solid';
-import { SimplePool, nip19 } from 'nostr-tools';
+import { Event, SimplePool, nip19 } from 'nostr-tools';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { showCustomToast } from './CustomToast';
-import { deletePost, getZapAddress, reactToPost, repostMessage, sendZap } from '../utils/helperFunctions';
+import { deleteEvents, getZapAddress, reactToPost, repostMessage, sendZap } from '../utils/helperFunctions';
 import { removeFromFeed } from '../utils/feed';
 import { User } from '../utils/interfaces';
-import { NoteAction, addZap, getPeople, respond, useNoteStats, useViewer } from '../utils/noteStats';
+import { setMuted, useMutes } from '../utils/mutes';
+import { NoteAction, addZap, getPeople, respond, undo, useNoteStats, useViewer } from '../utils/noteStats';
 import ProfilesModal from './ProfilesModal';
+import ReportDialog from './ReportDialog';
 import { Dialog } from './ui';
 
 interface Props {
@@ -46,6 +48,9 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
   const [list, setList] = useState<PeopleList | null>(null);
   const [zapping, setZapping] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const isAuthorMuted = useMutes().has(user.pubkey);
+  const account = { pool, nostrExists, keyValue };
   const isLoggedIn = nostrExists || !!keyValue;
   // The address comes from the author's profile, which has loaded once their name or picture changes
   const zapAddress = useMemo(() => getZapAddress(user), [user.pubkey, user.name, user.image, user.nip05]);
@@ -57,11 +62,21 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
     else showCustomToast('Sign in to respond to notes', 'error');
   };
 
-  const send = (action: NoteAction, publish: () => Promise<string | null>) => requireLogin(async () => {
-    if (!await respond(id, action, publish)) showCustomToast(FAILURES[action], 'error');
+  /** Does it, or takes it back if that's already done */
+  const toggle = (action: NoteAction, isDone: boolean, publish: () => Promise<Event | null>) => requireLogin(async () => {
+    if (!isDone) {
+      if (!await respond(id, action, publish)) showCustomToast(FAILURES[action], 'error');
+      return;
+    }
+    const undone = await undo(id, action, async eventIds => {
+      const { success } = await deleteEvents(eventIds, action === 'repost' ? 6 : 7, pool, nostrExists, keyValue);
+      if (success && action === 'repost') eventIds.forEach(removeFromFeed);
+      return success;
+    });
+    if (!undone) showCustomToast(`Couldn't undo your ${action}. Please try again.`, 'error');
   });
-  const react = (action: 'like' | 'dislike') => send(action, async () =>
-    (await reactToPost(user, id, pool, nostrExists, action === 'like' ? '+' : '-', keyValue))?.liker_pubkey ?? null);
+  const react = (action: 'like' | 'dislike', isDone: boolean) =>
+    toggle(action, isDone, () => reactToPost(user, id, pool, nostrExists, action === 'like' ? '+' : '-', keyValue));
 
   const zap = requireLogin(async () => {
     setZapping(true);
@@ -89,14 +104,14 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
         icon={<ArrowPathRoundedSquareIcon className="h-[18px] w-[18px]" />}
         label="Repost" count={stats.reposts} capped={stats.capped}
         color="hover:text-emerald-400" activeColor="text-emerald-400" active={stats.reposted}
-        onClick={send('repost', () => repostMessage(pool, nostrExists, keyValue, id, user.pubkey))}
+        onClick={toggle('repost', stats.reposted, () => repostMessage(pool, nostrExists, keyValue, id, user.pubkey))}
         onShowPeople={() => setList('reposts')}
       />
       <Action
         icon={stats.liked ? <HeartSolidIcon className="h-[18px] w-[18px]" /> : <HeartIcon className="h-[18px] w-[18px]" />}
         label="Like" count={stats.likes} capped={stats.capped}
         color="hover:text-pink-500" activeColor="text-pink-500" active={stats.liked}
-        onClick={react('like')}
+        onClick={react('like', stats.liked)}
         onShowPeople={() => setList('likes')}
       />
       <Action
@@ -109,20 +124,32 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
       <MoreMenu>
         <MenuItem
           icon={<HandThumbDownIcon className="h-4 w-4" />}
-          onClick={react('dislike')}
-          disabled={stats.disliked}
+          onClick={react('dislike', stats.disliked)}
         >
-          {stats.disliked ? 'Disliked' : 'Dislike'}
+          {stats.disliked ? 'Undo dislike' : 'Dislike'}
         </MenuItem>
         {stats.dislikes > 0 && (
           <MenuItem onClick={() => setList('dislikes')}>
             See {stats.dislikes} {stats.dislikes === 1 ? 'dislike' : 'dislikes'}
           </MenuItem>
         )}
+        {viewer && viewer !== user.pubkey && (
+          <>
+            <MenuItem
+              icon={isAuthorMuted ? <SpeakerWaveIcon className="h-4 w-4" /> : <SpeakerXMarkIcon className="h-4 w-4" />}
+              onClick={() => { setMuted(account, user.pubkey, user.name, !isAuthorMuted); }}
+            >
+              {isAuthorMuted ? 'Unmute' : 'Mute'} {user.name}
+            </MenuItem>
+            <MenuItem icon={<FlagIcon className="h-4 w-4" />} onClick={() => setReporting(true)}>Report</MenuItem>
+          </>
+        )}
         {viewer === user.pubkey && (
           <MenuItem icon={<TrashIcon className="h-4 w-4" />} onClick={() => setDeleting(true)} color="text-red-400">Delete</MenuItem>
         )}
       </MoreMenu>
+
+      {reporting && <ReportDialog noteId={id} author={user.pubkey} name={user.name} account={account} onClose={() => setReporting(false)} />}
 
       {deleting && (
         <DeleteDialog id={id} kind={1} pool={pool} nostrExists={nostrExists} keyValue={keyValue} onDeleted={onDeleted} onClose={() => setDeleting(false)} />
@@ -157,7 +184,7 @@ function DeleteDialog({ id, kind, pool, nostrExists, keyValue, onDeleted, onClos
 
   const remove = async () => {
     setBusy(true);
-    const { success } = await deletePost(id, kind, pool, nostrExists, keyValue);
+    const { success } = await deleteEvents([id], kind, pool, nostrExists, keyValue);
     if (!success) {
       showCustomToast(`Couldn't ${isRepost ? 'undo your repost' : 'delete your post'}. Please try again.`, 'error');
       setBusy(false);
@@ -194,7 +221,7 @@ function Action({ icon, label, count, capped, color, activeColor = '', active, d
   /** Tailwind class for hovering */
   color: string;
   activeColor?: string;
-  /** Already done by the user, so the button does nothing more */
+  /** Already done by the user, so the button takes it back */
   active?: boolean;
   disabled?: boolean;
   onClick: () => void;
@@ -207,12 +234,12 @@ function Action({ icon, label, count, capped, color, activeColor = '', active, d
     <div className={`flex items-center transition-colors ${tone}`}>
       <button
         type="button"
-        title={label}
+        title={active ? `Undo ${label.toLowerCase()}` : label}
         aria-label={label}
         aria-pressed={active}
         disabled={disabled}
-        onClick={active ? undefined : onClick}
-        className={`p-2 rounded-full transition ${disabled ? 'cursor-not-allowed' : active ? 'cursor-default' : 'hover:bg-white/5 active:scale-75'}`}
+        onClick={onClick}
+        className={`p-2 rounded-full transition ${disabled ? 'cursor-not-allowed' : 'hover:bg-white/5 active:scale-75'}`}
       >
         {icon}
       </button>
@@ -262,7 +289,7 @@ function MoreMenu({ children }: { children: ReactNode }) {
         <EllipsisHorizontalIcon className="h-[18px] w-[18px]" />
       </button>
       {open && (
-        <div className="card absolute right-0 bottom-full mb-1 z-20 py-1 min-w-[10rem] shadow-xl" onClick={() => setOpen(false)}>
+        <div className="card absolute right-0 bottom-full mb-1 z-20 py-1 min-w-[10rem] max-w-[15rem] w-max shadow-xl" onClick={() => setOpen(false)}>
           {children}
         </div>
       )}
@@ -284,8 +311,8 @@ function MenuItem({ icon, onClick, disabled, color = 'text-gray-200', children }
       disabled={disabled}
       className={`flex items-center gap-2 w-full px-3 py-2 text-sm text-left ${disabled ? 'text-gray-500 cursor-default' : `${color} hover:bg-white/5`}`}
     >
-      {icon}
-      {children}
+      {icon && <span className="flex-shrink-0">{icon}</span>}
+      <span className="truncate">{children}</span>
     </button>
   );
 }
