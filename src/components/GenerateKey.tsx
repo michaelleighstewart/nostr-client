@@ -6,6 +6,7 @@ import { UploadError, uploadFile, validatePrivateKey } from '../utils/helperFunc
 import { useViewer } from '../utils/noteStats';
 import { publishEvent, signEvent } from '../utils/relayPool';
 import { showCustomToast } from './CustomToast';
+import ConnectExtension from './ConnectExtension';
 import { Avatar, PageHeader } from './ui';
 
 interface GenerateKeyProps {
@@ -14,6 +15,8 @@ interface GenerateKeyProps {
   pool: SimplePool | null;
   nostrExists: boolean | null;
   isLoggedIn: boolean;
+  /** Only when there's a browser extension */
+  connectExtension?: () => Promise<boolean>;
 }
 
 const DEFAULT_PICTURE = 'https://ghostcopywrite-uploads.s3.us-west-2.amazonaws.com/ostrich.png';
@@ -23,11 +26,17 @@ export default function GenerateKey({ isLoggedIn, ...props }: GenerateKeyProps) 
   return <div className="page">{isLoggedIn ? <Keys keyValue={props.keyValue} /> : <Join {...props} />}</div>;
 }
 
-function Join({ setKeyValue, pool }: Omit<GenerateKeyProps, 'isLoggedIn'>) {
+function Join({ setKeyValue, pool, connectExtension }: Omit<GenerateKeyProps, 'isLoggedIn'>) {
   const [tab, setTab] = useState<'create' | 'sign-in'>('create');
   return (
     <div className="max-w-md mx-auto">
       <PageHeader title="Join the conversation" />
+      {connectExtension && (
+        <div className="card p-6 mb-4">
+          <p className="text-sm text-gray-300 mb-4">You have a Nostr browser extension, which can sign you in.</p>
+          <ConnectExtension connect={connectExtension} />
+        </div>
+      )}
       <div className="card p-6">
         <div className="flex gap-2 mb-6">
           <button type="button" aria-pressed={tab === 'create'} onClick={() => setTab('create')} className={`tab flex-1 ${tab === 'create' ? 'tab-active' : ''}`}>Create account</button>

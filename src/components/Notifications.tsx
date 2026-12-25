@@ -56,11 +56,11 @@ export default function Notifications({ pool }: NotificationsProps) {
       setEvents(current => new Map([...current, ...relevant.map((event): [string, Event] => [event.id, event])]));
       if (answered) {
         answeredCount++;
-        setStatus('ready');
         markAlertsViewed(viewer);
       }
     });
-    Promise.all(asking).then(() => { if (!cancelled && answeredCount === 0) setStatus('failed'); });
+    // One relay having nothing doesn't mean there's nothing
+    Promise.all(asking).then(() => { if (!cancelled) setStatus(answeredCount > 0 ? 'ready' : 'failed'); });
     return () => { cancelled = true; };
   }, [pool, viewer]);
 
