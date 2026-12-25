@@ -1,20 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { SimplePool, nip19 } from 'nostr-tools';
-import { PlusCircleIcon, UserCircleIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { SimplePool } from 'nostr-tools';
+import { PlusIcon } from '@heroicons/react/24/outline';
 import Loading from './Loading';
+import AlgorithmForm, { NO_WEIGHTS, TypedTopics } from './AlgorithmForm';
 import AlgorithmPreview from './AlgorithmPreview';
 import ShareAlgorithm from './ShareAlgorithm';
-import { AlgorithmSettings, DEFAULT_ALGORITHM, RankingWeights, deleteAlgorithm, draftFromState, getAlgorithms, getSyncState, saveAlgorithm } from '../utils/algoStorage';
-import { INCLUDES, LEVELS, LOOK_BACK, SIGNALS } from '../utils/algoDescription';
+import { Dialog, EmptyState, PageHeader } from './ui';
+import {
+  AlgorithmSettings, DEFAULT_ALGORITHM, clearDraft, deleteAlgorithm, draftFromState, getAlgorithms, getSyncState, keepDraft, readDraft, saveAlgorithm
+} from '../utils/algoStorage';
+import { INCLUDES } from '../utils/algoDescription';
 import { SharedAlgorithm, fetchOwnShared, stopSharing } from '../utils/algoShare';
 import { Account, pullAlgorithms, syncAlgorithms } from '../utils/algoSync';
-import { isNewestFirst, isRanked } from '../utils/ranking';
+import { getFeed } from '../utils/feed';
 import { addTopics } from '../utils/topics';
 import { showCustomToast } from './CustomToast';
 import { getUserPublicKey } from '../utils/profileUtils';
-import { Metadata } from '../utils/interfaces';
-import { loadMetadata } from '../utils/metadataLoader';
 import { useRelaysReady } from '../utils/relayPool';
 
 interface BYOAlgorithmProps {
@@ -22,8 +24,6 @@ interface BYOAlgorithmProps {
   pool: SimplePool | null;
   nostrExists: boolean | null;
 }
-
-const NO_WEIGHTS: RankingWeights = { recency: 0, network: 0, replies: 0, reposts: 0, likes: 0, zaps: 0, quiet: 0 };
 
 const STARTING_POINTS: { description: string; settings: Partial<AlgorithmSettings> }[] = [
   {
@@ -50,72 +50,7 @@ const STARTING_POINTS: { description: string; settings: Partial<AlgorithmSetting
   { description: 'Everything in order, with no ranking', settings: { name: 'Newest first' } },
 ];
 
-const TOPIC_LISTS = [
-  { key: 'boost', label: 'Show more about', placeholder: 'bitcoin, #art, world cup' },
-  { key: 'mute', label: 'Hide notes about', placeholder: 'politics, #ad' },
-] as const;
-const NOTHING_TYPED = { boost: '', mute: '' };
-
-interface PickedPeopleProps {
-  people: string[];
-  pool: SimplePool | null;
-  onChange: (people: string[]) => void;
-  onUseFollowing: () => void;
-}
-
-/** The people an algorithm was made from, when they were picked by hand. */
-const PickedPeople: React.FC<PickedPeopleProps> = ({ people, pool, onChange, onUseFollowing }) => {
-  const isPoolReady = useRelaysReady(pool);
-  const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
-  // Most recent last, so a mistaken removal can be undone
-  const [removed, setRemoved] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (!pool || !isPoolReady) return;
-    loadMetadata(pool, people).then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
-  }, [pool, isPoolReady, people]);
-
-  const nameOf = (pk: string) => metadata[pk]?.name || `${nip19.npubEncode(pk).slice(0, 12)}...`;
-  const undo = () => {
-    onChange([...people, removed[removed.length - 1]]);
-    setRemoved(removed.slice(0, -1));
-  };
-
-  return (
-    <div className="py-2">
-      <p className="text-sm font-medium mb-2">Show notes from {people.length} {people.length === 1 ? 'person' : 'people'} you picked</p>
-      {people.length > 0 && (
-        <ul className="card p-3 flex flex-wrap gap-2 max-h-48 overflow-y-auto">
-          {people.map(pk => (
-            <li key={pk} className="flex items-center gap-2 max-w-full bg-white/5 rounded-full p-1 pr-2">
-              {metadata[pk]?.picture
-                ? <img src={metadata[pk].picture} alt="" loading="lazy" className="w-6 h-6 shrink-0 rounded-full object-cover" />
-                : <UserCircleIcon className="w-6 h-6 shrink-0 text-gray-500" />}
-              <span className="text-sm truncate max-w-[10rem]">{nameOf(pk)}</span>
-              <button
-                onClick={() => {
-                  onChange(people.filter(p => p !== pk));
-                  setRemoved([...removed, pk]);
-                }}
-                title="Remove"
-                aria-label={`Remove ${nameOf(pk)}`}
-              >
-                <XMarkIcon className="h-4 w-4 text-gray-400 hover:text-white" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {people.length === 0 && <p className="text-red-500 text-sm">Add someone back, or switch to people you follow</p>}
-      <div className="flex gap-4 mt-2 text-sm text-violet-400">
-        {removed.length > 0 && (
-          <button onClick={undo} className="hover:text-violet-300">Add back {nameOf(removed[removed.length - 1])}</button>
-        )}
-        <button onClick={onUseFollowing} className="hover:text-violet-300">Switch to people I follow</button>
-      </div>
-    </div>
-  );
-};
+const NOTHING_TYPED: TypedTopics = { boost: '', mute: '' };
 
 const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists }) => {
   const [userPublicKey, setUserPublicKey] = useState<string | null>(null);
@@ -124,6 +59,11 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
   // The algorithm being edited. Nothing is stored until it is saved.
   const [draft, setDraft] = useState<AlgorithmSettings | null>(null);
   const [choosingStart, setChoosingStart] = useState(false);
+  // What to do once the user agrees to lose their changes
+  const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  // On phones there's only room for one at a time
+  const [view, setView] = useState<'settings' | 'preview'>('settings');
   // Topics typed but not added yet, which saving adds too
   const [typed, setTyped] = useState(NOTHING_TYPED);
   // Whether the user's Nostr account has everything that's saved here
@@ -150,7 +90,8 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
         const saved = getAlgorithms(pubkey);
         setAlgorithms(saved);
         // Keep an unsaved draft, such as one just started from a group
-        setDraft(prev => (prev?.algoId === 'new' ? prev : saved[0] ?? null));
+        const wanted = saved.find(({ algoId }) => algoId === location.state?.edit);
+        setDraft(prev => (prev?.algoId === 'new' ? prev : wanted ?? readDraft(pubkey) ?? saved[0] ?? null));
         setUserPublicKey(pubkey);
       })
       .catch(err => {
@@ -188,8 +129,18 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
     return () => { cancelled = true; };
   }, [pool, isPoolReady, userPublicKey, savedId]);
 
+  // Kept while looking at a note from the preview, or another page
+  const saved = savedId ? algorithms.find(a => a.algoId === savedId) : undefined;
+  const isNew = draft?.algoId === 'new';
+  const isEdited = !!draft && !!saved && JSON.stringify(saved) !== JSON.stringify(draft);
+  useEffect(() => {
+    if (!userPublicKey) return;
+    if (draft && (isNew || isEdited)) keepDraft(userPublicKey, draft);
+    else clearDraft(userPublicKey);
+  }, [userPublicKey, draft, isNew, isEdited]);
+
   if (error) {
-    return <div className="card p-8 mt-4 text-center text-red-400 text-sm">Couldn't load your algorithms. Please refresh to try again.</div>;
+    return <div className="page"><EmptyState title="Couldn't load your algorithms">Please refresh to try again.</EmptyState></div>;
   }
   if (!userPublicKey) {
     return <Loading vCentered={false} />;
@@ -218,7 +169,6 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
     setTyped(NOTHING_TYPED);
   };
 
-  const isNew = draft?.algoId === 'new';
   const includesNothing = !!draft && !INCLUDES.some(({ key }) => draft[key]);
   const hasNobody = draft?.people?.length === 0;
   const update = (changes: Partial<AlgorithmSettings>) => setDraft(prev => prev && { ...prev, ...changes });
@@ -241,7 +191,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
       const updated = getAlgorithms(userPublicKey);
       setAlgorithms(updated);
       edit(updated.find(a => a.algoId === saved.algoId) ?? saved);
-      sync('Algorithm saved. Choose it at the top of your feed.');
+      sync('Algorithm saved');
     } catch (err) {
       console.error('Error saving algorithm:', err);
       showCustomToast('Failed to save algorithm. Please try again.', 'error');
@@ -250,8 +200,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
 
   const handleDelete = async () => {
     if (!draft) return;
-    const link = shared?.algorithm ? ' Its share link will stop working.' : '';
-    if (!window.confirm(`Delete "${draft.name}"?${link}`)) return;
+    setDeleting(false);
     if (shared?.algorithm && account) {
       try {
         setShared(await stopSharing(account, draft.algoId, shared));
@@ -278,23 +227,30 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
         </button>
       </p>
     );
-  const saved = savedId ? algorithms.find(a => a.algoId === savedId) : undefined;
-  const hasUnsavedChanges = !!saved && (JSON.stringify(saved) !== JSON.stringify(draft) || !!typed.boost.trim() || !!typed.mute.trim());
+  const hasUnsavedChanges = isEdited || !!typed.boost.trim() || !!typed.mute.trim();
+  const canSave = !!draft?.name.trim() && !includesNothing && !hasNobody;
+  /** Checks first if that would lose something */
+  const leave = (go: () => void) => {
+    if (hasUnsavedChanges || (isNew && !choosingStart)) setLeaving({ go });
+    else go();
+  };
 
   if (!draft || choosingStart) {
     return (
-      <div className="page">
+      <div className="page mx-auto max-w-2xl">
+        <PageHeader title="Build your own feed" />
         {syncNote}
-        <h1 className="text-lg font-bold mb-1">Build your own feed</h1>
-        <p className="text-sm text-gray-400 mb-4">Pick a starting point. You can change everything about it.</p>
+        <p className="text-sm text-gray-400 mb-4">You decide what your feed shows, not a company. Pick a starting point, then change anything you like.</p>
         <div className="grid gap-3 sm:grid-cols-2">
           {STARTING_POINTS.map(({ description, settings }) => (
             <button
               key={settings.name}
+              type="button"
               className="card p-4 text-left hover:border-violet-500 transition-colors"
               onClick={() => {
                 edit({ ...DEFAULT_ALGORITHM, ...settings });
                 setChoosingStart(false);
+                setView('settings');
               }}
             >
               <span className="block font-semibold text-white">{settings.name}</span>
@@ -302,210 +258,128 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
             </button>
           ))}
         </div>
-        {draft && <button onClick={() => setChoosingStart(false)} className="btn-secondary mt-4">Cancel</button>}
+        {draft && <button type="button" onClick={() => setChoosingStart(false)} className="btn-secondary text-sm mt-4">Cancel</button>}
       </div>
     );
   }
 
+  const showInFeed = () => {
+    if (!pool || !saved) return;
+    getFeed({ pool, isLoggedIn: true, nostrExists: !!nostrExists, keyValue }).use(saved);
+    navigate('/');
+  };
+
   return (
     <div className="page">
+      <PageHeader title="Algorithms">
+        <button type="button" onClick={() => leave(() => setChoosingStart(true))} className="btn-secondary text-sm flex items-center gap-1.5">
+          <PlusIcon className="h-4 w-4" /> New
+        </button>
+      </PageHeader>
       {syncNote}
-      {!isNew && (
-        <div className="mb-4">
-          <label htmlFor="algorithm" className="block text-sm font-medium mb-2">Select Algorithm</label>
-          <div className="flex items-center space-x-2">
-            <select
-              id="algorithm"
-              value={draft.algoId}
-              onChange={e => edit(algorithms.find(a => a.algoId === e.target.value) ?? null)}
-              className="input-field flex-grow"
+      {algorithms.length > 0 && (
+        <div className="flex gap-2 mb-4 overflow-x-auto pb-1" role="group" aria-label="Your algorithms">
+          {isNew && <span className="tab tab-active">{draft.name || 'New algorithm'}</span>}
+          {algorithms.map(algorithm => (
+            <button
+              key={algorithm.algoId}
+              type="button"
+              aria-pressed={algorithm.algoId === draft.algoId}
+              onClick={() => { if (algorithm.algoId !== draft.algoId) leave(() => edit(algorithm)); }}
+              className={`tab ${algorithm.algoId === draft.algoId ? 'tab-active' : ''}`}
             >
-              {algorithms.map(algo => (
-                <option key={algo.algoId} value={algo.algoId}>{algo.name || 'Unnamed Algorithm'}</option>
-              ))}
-            </select>
-            <button onClick={() => setChoosingStart(true)} title="Create New Algorithm" aria-label="Create New Algorithm">
-              <PlusCircleIcon className="h-6 w-6 text-violet-500 hover:text-white transition duration-200" />
+              {algorithm.name || 'Unnamed Algorithm'}
             </button>
-          </div>
+          ))}
         </div>
       )}
-      <div className="space-y-6">
-        <div className="py-2">
-          <label htmlFor="name" className="block text-sm font-medium mb-2">Algorithm Name*</label>
-          <input
-            id="name"
-            type="text"
-            value={draft.name}
-            onChange={e => update({ name: e.target.value })}
-            className="input-field"
-            placeholder="Enter algorithm name"
-          />
-        </div>
-        {draft.people ? (
-          <PickedPeople
+
+      <div className="lg:hidden sticky top-0 z-20 -mx-4 px-4 py-2 mb-2 bg-[var(--color-bg-primary)] flex gap-2" role="group" aria-label="View">
+        {(['settings', 'preview'] as const).map(name => (
+          <button key={name} type="button" aria-pressed={view === name} onClick={() => { setView(name); window.scrollTo(0, 0); }}
+            className={`tab flex-1 capitalize ${view === name ? 'tab-active' : ''}`}>
+            {name}
+          </button>
+        ))}
+      </div>
+
+      <div className="lg:grid lg:grid-cols-[minmax(0,23rem)_minmax(0,1fr)] lg:gap-6 lg:items-start">
+        <div className={`${view === 'settings' ? '' : 'hidden'} lg:block min-w-0`}>
+          <AlgorithmForm
             key={draft.algoId}
-            people={draft.people}
+            algorithm={draft}
             pool={pool}
-            onChange={people => update({ people })}
-            onUseFollowing={() => update({ people: undefined, byoDegrees: 1 })}
+            pubkey={userPublicKey}
+            typed={typed}
+            onChange={update}
+            onType={setTyped}
+            onAddTopics={key => {
+              setDraft(withTopics(draft, { ...NOTHING_TYPED, [key]: typed[key] }));
+              setTyped({ ...typed, [key]: '' });
+            }}
           />
-        ) : (
-          <div className="py-2">
-            <label htmlFor="degrees" className="block text-sm font-medium mb-2">Show notes from</label>
-            <select
-              id="degrees"
-              value={draft.byoDegrees >= 2 ? 2 : 1}
-              onChange={e => update({ byoDegrees: Number(e.target.value) })}
-              className="input-field"
-            >
-              <option value={1}>People I follow</option>
-              <option value={2}>People I follow, and the people they follow most</option>
-            </select>
-          </div>
-        )}
-        <div className="card px-4 py-8 sm:p-8 relative">
-          <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">Include</span>
-          <div className="space-y-2">
-            {INCLUDES.map(({ key, label }) => (
-              <div key={key} className="flex items-center">
-                <input
-                  type="checkbox"
-                  id={key}
-                  checked={draft[key]}
-                  onChange={e => update({ [key]: e.target.checked })}
-                  className="mr-2"
-                />
-                <label htmlFor={key} className="text-sm font-medium">{label}</label>
-              </div>
-            ))}
-          </div>
-          {includesNothing && <p className="text-red-500 text-sm mt-3">Choose at least one</p>}
-        </div>
-        <div className="card px-4 py-8 sm:p-8 relative">
-          <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">What matters</span>
-          <div className="space-y-3">
-            {SIGNALS.map(({ key, label }) => (
-              <div key={key} className="flex items-center gap-3">
-                <label htmlFor={`weight-${key}`} className="text-sm flex-1">{label}</label>
-                <input
-                  type="range"
-                  id={`weight-${key}`}
-                  min={0}
-                  max={3}
-                  value={draft.weights[key]}
-                  aria-valuetext={LEVELS[draft.weights[key]]}
-                  onChange={e => update({ weights: { ...draft.weights, [key]: Number(e.target.value) } })}
-                  className="w-24 sm:w-40 accent-violet-500"
-                />
-                <span className="text-xs text-gray-400 w-14">{LEVELS[draft.weights[key]]}</span>
-              </div>
-            ))}
-          </div>
-          {isNewestFirst(draft) && (
-            <p className="text-sm text-gray-400 mt-4">Notes are listed newest first until you turn something else up.</p>
-          )}
-        </div>
-        <div className="card px-4 py-8 sm:p-8 relative">
-          <span className="absolute -top-3 left-3 bg-[var(--color-bg-card)] p-2 text-med font-medium">Topics</span>
-          <div className="space-y-5">
-            {TOPIC_LISTS.map(({ key, label, placeholder }) => (
-              <form
-                key={key}
-                onSubmit={e => {
-                  e.preventDefault();
-                  setDraft(withTopics(draft, { ...NOTHING_TYPED, [key]: typed[key] }));
-                  setTyped({ ...typed, [key]: '' });
-                }}
-              >
-                <label htmlFor={key} className="block text-sm font-medium mb-2">{label}</label>
-                <div className="flex gap-2">
-                  <input
-                    id={key}
-                    type="text"
-                    value={typed[key]}
-                    onChange={e => setTyped({ ...typed, [key]: e.target.value })}
-                    className="input-field flex-1 min-w-0"
-                    placeholder={placeholder}
-                    autoCapitalize="none"
-                    autoComplete="off"
-                  />
-                  <button type="submit" className="btn-secondary" disabled={!typed[key].trim()}>Add</button>
-                </div>
-                {draft[key].length > 0 && (
-                  <ul className="flex flex-wrap gap-2 mt-3">
-                    {draft[key].map(topic => (
-                      <li key={topic} className="flex items-center gap-2 max-w-full bg-white/5 rounded-full py-1 px-3">
-                        <span className="text-sm truncate">{topic}</span>
-                        <button
-                          type="button"
-                          onClick={() => update({ [key]: draft[key].filter(t => t !== topic) })}
-                          title="Remove"
-                          aria-label={`Remove ${topic}`}
-                        >
-                          <XMarkIcon className="h-4 w-4 text-gray-400 hover:text-white" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </form>
-            ))}
-          </div>
-          <p className="text-sm text-gray-400 mt-4">Matches whole words, phrases and hashtags. Start with # to match only the hashtag.</p>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="per-person" className="block text-sm font-medium mb-2">Most notes per person</label>
-            <select
-              id="per-person"
-              value={draft.maxPerPerson}
-              onChange={e => update({ maxPerPerson: Number(e.target.value) })}
-              className="input-field"
-            >
-              <option value={0}>No limit</option>
-              {[1, 2, 3, 5].map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </div>
-          {isRanked(draft) && (
-            <div>
-              <label htmlFor="window" className="block text-sm font-medium mb-2">Look back</label>
-              <select
-                id="window"
-                value={draft.windowHours}
-                onChange={e => update({ windowHours: Number(e.target.value) })}
-                className="input-field"
-              >
-                {LOOK_BACK.map(({ hours, label }) => <option key={hours} value={hours}>{label}</option>)}
-              </select>
+          {saved && account && (
+            <div className="mt-4 space-y-4">
+              <ShareAlgorithm
+                key={saved.algoId}
+                algorithm={saved}
+                hasUnsavedChanges={hasUnsavedChanges}
+                account={account}
+                shared={shared}
+                onChange={setShared}
+              />
+              <button type="button" onClick={() => setDeleting(true)} className="text-sm text-red-400 hover:text-red-300">Delete this algorithm</button>
             </div>
           )}
+          <p className="text-xs text-gray-500 my-4">Saved to your Nostr account, encrypted so only you can read them.</p>
         </div>
-        <div className="flex space-x-4 pt-4">
-          <button
-            onClick={handleSave}
-            className="btn-primary flex-1 disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={!draft.name.trim() || includesNothing || hasNobody}
-          >
-            {isNew ? 'Create Algorithm' : 'Update Algorithm'}
-          </button>
-          {isNew
-            ? <button onClick={() => edit(algorithms[0] ?? null)} className="btn-secondary flex-1">Cancel</button>
-            : <button onClick={handleDelete} className="btn-secondary flex-1">Delete</button>}
+        <div className={`${view === 'preview' ? '' : 'hidden'} lg:block min-w-0 lg:sticky lg:top-4 lg:max-h-[calc(100vh-6.5rem)] lg:overflow-y-auto lg:pr-1`}>
+          {includesNothing || hasNobody
+            ? <EmptyState title="Nothing to preview yet">{hasNobody ? 'Add someone to see their notes.' : 'Choose what to include.'}</EmptyState>
+            : <AlgorithmPreview algorithm={draft} pool={pool} pubkey={userPublicKey} nostrExists={nostrExists} keyValue={keyValue} />}
         </div>
-        <p className="text-sm text-gray-400">Your algorithms are saved to your Nostr account, encrypted so only you can read them.</p>
-        {saved && account && (
-          <ShareAlgorithm
-            key={saved.algoId}
-            algorithm={saved}
-            hasUnsavedChanges={hasUnsavedChanges}
-            account={account}
-            shared={shared}
-            onChange={setShared}
-          />
+      </div>
+
+      <div className="sticky bottom-14 md:bottom-0 z-20 -mx-4 px-4 pt-3 pb-5 md:pb-3 bg-[var(--color-bg-primary)] border-t border-white/5 flex items-center gap-3">
+        <p className="text-sm text-gray-400 flex-1 min-w-0 truncate">
+          {isNew ? (draft.name.trim() ? 'Not saved yet' : 'Give it a name to save it') : hasUnsavedChanges ? 'Unsaved changes' : 'Saved'}
+        </p>
+        {isNew || hasUnsavedChanges ? (
+          <>
+            <button type="button" onClick={() => leave(() => edit(saved ?? algorithms[0] ?? null))} className="btn-ghost text-sm py-2 px-3">
+              {isNew ? 'Cancel' : 'Discard'}
+            </button>
+            <button type="button" onClick={handleSave} disabled={!canSave} className="btn-primary text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+              {isNew ? 'Create' : 'Save'}
+            </button>
+          </>
+        ) : (
+          <button type="button" onClick={showInFeed} className="btn-primary text-sm">Use in my feed</button>
         )}
       </div>
-      {!includesNothing && !hasNobody && <AlgorithmPreview algorithm={draft} pool={pool} pubkey={userPublicKey} />}
+
+      {leaving && (
+        <Dialog title={isNew ? 'Discard this algorithm?' : 'Discard your changes?'} onClose={() => setLeaving(null)}>
+          <p className="text-sm text-gray-300 mb-5">
+            {isNew ? "It hasn't been saved, so it will be lost." : `"${draft.name}" will go back to how it was last saved.`}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn-secondary text-sm" onClick={() => setLeaving(null)} autoFocus>Keep editing</button>
+            <button type="button" className="btn-danger text-sm" onClick={() => { setLeaving(null); setTyped(NOTHING_TYPED); if (!isNew && saved) setDraft(saved); leaving.go(); }}>Discard</button>
+          </div>
+        </Dialog>
+      )}
+      {deleting && (
+        <Dialog title={`Delete "${draft.name}"?`} onClose={() => setDeleting(false)}>
+          <p className="text-sm text-gray-300 mb-5">
+            This can't be undone.{shared?.algorithm && ' Its share link will stop working.'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn-secondary text-sm" onClick={() => setDeleting(false)} autoFocus>Cancel</button>
+            <button type="button" className="btn-danger text-sm" onClick={handleDelete}>Delete</button>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 };

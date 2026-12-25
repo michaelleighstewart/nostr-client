@@ -51,6 +51,8 @@ export interface FeedState {
   /** Why ranked notes are where they are */
   reasons: Map<string, string[]>;
   metadata: Record<string, Metadata>;
+  /** A newer version of an algorithm, changed from the feed and not yet used by it */
+  tuned: AlgorithmSettings | null;
 }
 
 /** What the page tells the feed about what is on screen. */
@@ -72,7 +74,7 @@ export class Feed {
   state: FeedState = {
     notes: [], pending: [], status: 'loading', loadingMore: false, stalled: false, ended: false, pubkey: null,
     algorithm: null, algorithms: [], following: new Set(), connections: new Map(), isPublic: false,
-    reasons: new Map(), metadata: {}
+    reasons: new Map(), metadata: {}, tuned: null
   };
   /** The note at the top of the screen and how far down it was, for coming back */
   anchor: { id: string; top: number } | null = null;
@@ -127,7 +129,10 @@ export class Feed {
       this.set({ algorithms: this.state.pubkey ? getAlgorithms(this.state.pubkey) : [] });
       const { algorithm, algorithms, status } = this.state;
       const saved = algorithms.find(a => a.algoId === algorithm?.algoId) ?? null;
-      const edited = algorithm && saved?.updatedAt !== algorithm.updatedAt;
+      const { tuned } = this.state;
+      // Changes made from the feed itself wait until the reader asks, so they don't lose their place
+      const expected = tuned && tuned.algoId === algorithm?.algoId ? tuned : algorithm;
+      const edited = algorithm && saved?.updatedAt !== expected?.updatedAt;
       if (edited) this.select(saved);
       else if (status === 'failed' || Date.now() - this.closedAt > RESTART_AFTER) this.load(algorithm);
       else this.poll();
@@ -158,6 +163,19 @@ export class Feed {
     this.load(algorithm);
   }
 
+  /** Shows an algorithm that was just made or changed on another page. */
+  use(algorithm: AlgorithmSettings) {
+    this.started = true;
+    this.closedAt = Date.now();
+    if (this.state.pubkey) this.set({ algorithms: getAlgorithms(this.state.pubkey) });
+    this.select(algorithm);
+  }
+
+  /** Offers to start again with an algorithm the reader has just adjusted. */
+  offer(algorithm: AlgorithmSettings) {
+    this.set({ tuned: algorithm, algorithms: this.state.pubkey ? getAlgorithms(this.state.pubkey) : [] });
+  }
+
   retry = () => { this.load(this.source ? this.state.algorithm : undefined); };
 
   private cacheKey = (algorithm: AlgorithmSettings | null) => `${this.state.pubkey ?? 'guest'}_${algorithm?.algoId ?? 'following'}`;
@@ -174,7 +192,7 @@ export class Feed {
     this.ranked = [];
     this.ranking = null;
     this.through = Infinity;
-    this.set({ status: 'loading', loadingMore: false, stalled: false, ended: false });
+    this.set({ status: 'loading', loadingMore: false, stalled: false, ended: false, tuned: null });
 
     try {
       if (isLoggedIn && !this.state.pubkey) {
@@ -435,7 +453,7 @@ export class Feed {
   /** Takes out a note the user has deleted. */
   remove(id: string) {
     this.deleted.add(id);
-    const kept = (note: ExtendedEvent) => note.id !== id;
+    const kept = (note: ExtendedEvent) => note.id !== id && note.repostedEvent?.id !== id;
     this.set({ notes: this.state.notes.filter(kept), pending: this.state.pending.filter(kept) });
     this.save();
   }
@@ -511,5 +529,14 @@ export function getFeed(viewer: Viewer): Feed {
   if (current?.key !== key || current.pool !== viewer.pool) current = { key, pool: viewer.pool, feed: new Feed(viewer) };
   return current.feed;
 }
+
+/** Which algorithm the user's feed is using: null for the plain following feed, undefined if there's no feed yet. */
+export function feedAlgorithm(pubkey: string): string | null | undefined {
+  const state = current?.feed.state;
+  if (!state || state.pubkey !== pubkey) return undefined;
+  return (state.tuned ?? state.algorithm)?.algoId ?? null;
+}
+
+export const markTuned = (algorithm: AlgorithmSettings): void => current?.feed.offer(algorithm);
 
 export const removeFromFeed = (id: string): void => current?.feed.remove(id);

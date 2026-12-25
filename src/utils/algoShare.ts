@@ -12,9 +12,9 @@ export interface SharedAlgorithm {
   event: Event;
 }
 
-/** Everything about an algorithm except what only matters to its owner's browser. */
+/** Everything about an algorithm except what only matters to its owner, or says who they'd rather see less of. */
 function publicSettings(algorithm: AlgorithmSettings): string {
-  const { algoId, updatedAt, basedOn, ...settings } = algorithm;
+  const { algoId, updatedAt, basedOn, morePeople, lessPeople, ...settings } = algorithm;
   return JSON.stringify({ version: 1, ...settings });
 }
 

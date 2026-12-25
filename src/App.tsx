@@ -62,7 +62,8 @@ function readStoredKey(): string {
 
 function PageWidth({ children }: PropsWithChildren) {
   const { pathname } = useLocation();
-  return <div className={`mx-auto ${pathname === '/social-graph' ? 'max-w-4xl' : 'max-w-2xl'}`}>{children}</div>;
+  const width = pathname === '/byo-algorithm' ? 'max-w-5xl' : pathname === '/social-graph' ? 'max-w-4xl' : 'max-w-2xl';
+  return <div className={`mx-auto ${width}`}>{children}</div>;
 }
 
 function App() {
@@ -192,7 +193,7 @@ function App() {
               <Route path="conversation/:id" element={requireLogin(<Conversation pool={pool} nostrExists={nostrExists} keyValue={key} />)} />
               <Route path="note/:id" element={<Note pool={pool} nostrExists={nostrExists} keyValue={key} />} />
               <Route path="search" element={<Search pool={pool} nostrExists={nostrExists} keyValue={key} />} />
-              <Route path="byo-algorithm" element={requireLogin(<><PageTitle title="Algorithms" /><BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} /></>)} />
+              <Route path="byo-algorithm" element={requireLogin(<BYOAlgorithm keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="algorithm/:naddr" element={<SharedAlgorithmPage pool={pool} isLoggedIn={isLoggedIn} />} />
               <Route path="muted" element={requireLogin(<Muted keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="*" element={(

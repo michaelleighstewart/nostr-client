@@ -26,7 +26,7 @@ export default function NoteImages({ urls, tags }: Props) {
   if (urls.length === 1) {
     const ratio = getAspectRatio(urls[0], tags);
     return (
-      <div className="mb-3">
+      <div className="mb-3" data-media>
         <button type="button" onClick={() => setOpen(0)} className="block max-w-full" aria-label="View image">
           {/* Holding the space stops the page jumping as images load */}
           <img
@@ -48,7 +48,7 @@ export default function NoteImages({ urls, tags }: Props) {
   }
 
   return (
-    <div className="mb-3">
+    <div className="mb-3" data-media>
       <div className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden border border-white/5">
         {shown.map((url, index) => (
           <button

@@ -1,32 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { SimplePool, nip19 } from 'nostr-tools';
-import { Link } from 'react-router-dom';
+import { SimplePool } from 'nostr-tools';
+import FeedPlaceholders from './FeedPlaceholders';
+import NoteCard from './NoteCard';
 import { FeedSource, getFeedSource } from '../utils/algoUtils';
 import { AlgorithmSettings } from '../utils/algoStorage';
+import { shortNpub } from '../utils/format';
 import { Metadata } from '../utils/interfaces';
 import { loadMetadata } from '../utils/metadataLoader';
 import { getFollowing } from '../utils/profileUtils';
 import { FIRST_CANDIDATES, ShownNote, fetchActivity, rankWindow, takeNotes } from '../utils/rankedFeed';
 import { Engagement, needsEngagement } from '../utils/ranking';
+import { useMutes } from '../utils/mutes';
 import { useRelaysReady } from '../utils/relayPool';
 
 const NOTES_SHOWN = 8;
+const REASONS_SHOWN = 3;
 const UPDATE_DELAY = 400;
 
 interface Props {
   algorithm: AlgorithmSettings;
   pool: SimplePool | null;
   pubkey: string;
+  nostrExists: boolean | null;
+  keyValue: string;
 }
 
-const age = (createdAt: number) => {
-  const minutes = Math.max(0, Math.round((Date.now() / 1000 - createdAt) / 60));
-  if (minutes < 60) return `${minutes}m`;
-  return minutes < 48 * 60 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1440)}d`;
-};
-
 /** The top of the feed an algorithm would make, updated as its settings change. */
-const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
+const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey, nostrExists, keyValue }) => {
   const isPoolReady = useRelaysReady(pool);
   const [notes, setNotes] = useState<ShownNote[] | null>(null);
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
@@ -40,8 +40,10 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
   const engagement = useRef(new Map<string, Engagement>());
 
   // The name doesn't affect the result
-  const { people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours, boost, mute } = algorithm;
-  const settings = JSON.stringify({ people, byoDegrees, byoPosts, byoReposts, byoReplies, weights, maxPerPerson, windowHours, boost, mute });
+  const { people, byoDegrees, windowHours } = algorithm;
+  const settings = JSON.stringify({ ...algorithm, name: '', algoId: '', updatedAt: 0 });
+  // Notes by muted people disappear straight away
+  const muted = useMutes();
   const sourceKey = people?.length ? people.join() : String(byoDegrees);
 
   useEffect(() => {
@@ -86,35 +88,54 @@ const AlgorithmPreview: React.FC<Props> = ({ algorithm, pool, pubkey }) => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [pool, isPoolReady, pubkey, settings]);
+  }, [pool, isPoolReady, pubkey, settings, muted]);
 
-  const nameOf = (pk: string) => metadata[pk]?.name || `${nip19.npubEncode(pk).slice(0, 12)}...`;
-
+  const isLoading = notes === null && !failed;
   return (
-    <div className="mt-10">
-      <h2 className="text-lg font-bold mb-3">
-        Preview {updating && <span className="text-sm font-normal text-gray-400 ml-2">Updating...</span>}
+    <section aria-label="Preview">
+      <h2 className="flex items-baseline gap-2 text-sm font-semibold text-white mb-3">
+        Preview
+        <span className="text-xs font-normal text-gray-400" role="status">
+          {isLoading ? 'Finding notes...' : updating ? 'Updating...' : ''}
+        </span>
       </h2>
-      {failed && <p className="text-sm text-red-400">Couldn't load a preview. Change a setting to try again.</p>}
+      {failed && <p className="card p-4 text-sm text-gray-400">Couldn't load a preview. Change a setting to try again.</p>}
       {!failed && notes?.length === 0 && !updating && (
-        <p className="text-sm text-gray-400">Nothing matches. Try a longer time window, including more kinds of note, or muting less.</p>
+        <p className="card p-4 text-sm text-gray-400">Nothing matches. Try looking further back, including more kinds of note, or hiding less.</p>
       )}
-      <ol className={`space-y-2 transition-opacity ${updating ? 'opacity-50' : ''}`}>
-        {notes?.map(({ note, reasons }) => (
-          <li key={note.id}>
-            <Link to={`/note/${(note.repostedEvent ?? note).id}`} className="card p-3 block">
-              <p className="text-sm">
-                <span className="font-semibold text-white">{nameOf((note.repostedEvent ?? note).pubkey)}</span>
-                <span className="text-gray-500 ml-2">{age(note.created_at)}</span>
-                {note.repostedEvent && <span className="text-gray-500 ml-2">Reposted by {nameOf(note.pubkey)}</span>}
-              </p>
-              <p className="text-sm text-gray-300 line-clamp-2 break-words">{(note.repostedEvent ?? note).content}</p>
-              {reasons.length > 0 && <p className="text-xs text-violet-400 mt-1">{reasons.join(' · ')}</p>}
-            </Link>
-          </li>
-        ))}
-      </ol>
-    </div>
+      {isLoading && <FeedPlaceholders />}
+      {!failed && (
+        <ol className={`compact-media space-y-4 transition-opacity ${updating ? 'opacity-50' : ''}`}>
+          {notes?.map(({ note, reasons }) => (
+            <li key={note.id}>
+              {reasons.length > 0 && <p className="text-xs text-violet-300 mb-1.5 px-1">{reasons.slice(0, REASONS_SHOWN).join(' · ')}</p>}
+              <NoteCard
+                id={note.id}
+                event={note}
+                content={note.content}
+                user={{
+                  name: metadata[note.pubkey]?.name || shortNpub(note.pubkey), image: metadata[note.pubkey]?.picture,
+                  pubkey: note.pubkey, nip05: metadata[note.pubkey]?.nip05
+                }}
+                created_at={note.created_at}
+                hashtags={note.tags.filter(tag => tag[0] === 't').map(tag => tag[1])}
+                pool={pool}
+                nostrExists={nostrExists}
+                keyValue={keyValue}
+                deleted={false}
+                repostedEvent={note.repostedEvent}
+                repliedEvent={note.repliedEvent}
+                rootEvent={note.rootEvent}
+                referencedNoteInput={null}
+                connectionInfo={null}
+                onUserClick={() => {}}
+                isPreview
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 };
 

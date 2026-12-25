@@ -1,4 +1,4 @@
-import { ArrowPathRoundedSquareIcon, BoltIcon, ChatBubbleOvalLeftIcon, EllipsisHorizontalIcon, FlagIcon, HandThumbDownIcon, HeartIcon, SpeakerWaveIcon, SpeakerXMarkIcon, TrashIcon } from '@heroicons/react/24/outline';
+import { ArrowPathRoundedSquareIcon, BoltIcon, ChatBubbleOvalLeftIcon, EllipsisHorizontalIcon, FlagIcon, HandThumbDownIcon, HeartIcon, MinusCircleIcon, PlusCircleIcon, SpeakerWaveIcon, SpeakerXMarkIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { BoltIcon as BoltSolidIcon, HeartIcon as HeartSolidIcon } from '@heroicons/react/24/solid';
 import { Event, SimplePool, nip19 } from 'nostr-tools';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
@@ -9,8 +9,10 @@ import { removeFromFeed } from '../utils/feed';
 import { User } from '../utils/interfaces';
 import { setMuted, useMutes } from '../utils/mutes';
 import { NoteAction, addZap, getPeople, respond, undo, useNoteStats, useViewer } from '../utils/noteStats';
+import { Direction } from '../utils/tuning';
 import ProfilesModal from './ProfilesModal';
 import ReportDialog from './ReportDialog';
+import TuneDialog from './TuneDialog';
 import { Dialog } from './ui';
 
 interface Props {
@@ -20,6 +22,8 @@ interface Props {
   nostrExists: boolean | null;
   keyValue: string;
   onDeleted: () => void;
+  /** Lets the user ask for more or less like it */
+  note?: { content: string; tags: string[][] };
 }
 
 type PeopleList = 'likes' | 'dislikes' | 'reposts' | 'zaps';
@@ -40,7 +44,7 @@ const FAILURES: Record<NoteAction, string> = {
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
 /** Replies, reposts, likes and zaps for a note, with buttons to add your own. */
-export default function NoteActions({ id, user, pool, nostrExists, keyValue, onDeleted }: Props) {
+export default function NoteActions({ id, user, pool, nostrExists, keyValue, onDeleted, note }: Props) {
   const barRef = useRef<HTMLDivElement>(null);
   const stats = useNoteStats(pool, id, barRef);
   const viewer = useViewer();
@@ -49,6 +53,7 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
   const [zapping, setZapping] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reporting, setReporting] = useState(false);
+  const [tuning, setTuning] = useState<Direction | null>(null);
   const isAuthorMuted = useMutes().has(user.pubkey);
   const account = { pool, nostrExists, keyValue };
   const isLoggedIn = nostrExists || !!keyValue;
@@ -122,6 +127,12 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
         onShowPeople={() => setList('zaps')}
       />
       <MoreMenu>
+        {note && viewer && viewer !== user.pubkey && (
+          <>
+            <MenuItem icon={<PlusCircleIcon className="h-4 w-4" />} onClick={() => setTuning('more')}>More like this</MenuItem>
+            <MenuItem icon={<MinusCircleIcon className="h-4 w-4" />} onClick={() => setTuning('less')}>Less like this</MenuItem>
+          </>
+        )}
         <MenuItem
           icon={<HandThumbDownIcon className="h-4 w-4" />}
           onClick={react('dislike', stats.disliked)}
@@ -148,6 +159,10 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
           <MenuItem icon={<TrashIcon className="h-4 w-4" />} onClick={() => setDeleting(true)} color="text-red-400">Delete</MenuItem>
         )}
       </MoreMenu>
+
+      {tuning && note && viewer && (
+        <TuneDialog direction={tuning} note={{ id, ...note }} user={user} viewer={viewer} account={account} onClose={() => setTuning(null)} />
+      )}
 
       {reporting && <ReportDialog noteId={id} author={user.pubkey} name={user.name} account={account} onClose={() => setReporting(false)} />}
 

@@ -87,6 +87,16 @@ body {
     @apply pt-4 pb-24 md:pb-8;
   }
 
+  /* Keeps photos and videos small, where the point is to compare many notes */
+  .compact-media :is([data-media], video, iframe) {
+    max-height: 11rem;
+    overflow: hidden;
+  }
+  .compact-media [data-media] > button > img {
+    width: auto !important;
+    max-height: 11rem;
+  }
+
   .tab {
     @apply px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors bg-[var(--color-bg-card)] text-gray-400 hover:text-white border border-[var(--color-border)];
   }
