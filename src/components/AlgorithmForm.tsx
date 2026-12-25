@@ -6,10 +6,9 @@ import { AlgorithmSettings, RankingWeights } from '../utils/algoStorage';
 import { LANGUAGES } from '../utils/language';
 import { PersonList, fetchPeopleLists } from '../utils/peopleLists';
 import { isNewestFirst, isRanked } from '../utils/ranking';
+import { NO_WEIGHTS } from '../utils/readyMade';
 import { useRelaysReady } from '../utils/relayPool';
 import PeoplePicker, { Chip } from './PeoplePicker';
-
-export const NO_WEIGHTS: RankingWeights = { recency: 0, network: 0, replies: 0, reposts: 0, likes: 0, zaps: 0, quiet: 0 };
 
 const ORDERS: { label: string; description: string; weights: RankingWeights }[] = [
   { label: 'Newest', description: 'In order, newest first', weights: { ...NO_WEIGHTS, recency: 1 } },

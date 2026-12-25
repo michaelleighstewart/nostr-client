@@ -1,19 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { SimplePool } from 'nostr-tools';
 import { PlusIcon } from '@heroicons/react/24/outline';
 import Loading from './Loading';
-import AlgorithmForm, { NO_WEIGHTS, TypedTopics } from './AlgorithmForm';
+import AlgorithmForm, { TypedTopics } from './AlgorithmForm';
 import AlgorithmPreview from './AlgorithmPreview';
 import ShareAlgorithm from './ShareAlgorithm';
 import { Dialog, EmptyState, PageHeader } from './ui';
 import {
-  AlgorithmSettings, DEFAULT_ALGORITHM, clearDraft, deleteAlgorithm, draftFromState, getAlgorithms, getSyncState, keepDraft, readDraft, saveAlgorithm
+  AlgorithmSettings, clearDraft, deleteAlgorithm, draftFromState, getAlgorithms, getSyncState, keepDraft, readDraft, saveAlgorithm
 } from '../utils/algoStorage';
 import { INCLUDES } from '../utils/algoDescription';
 import { SharedAlgorithm, fetchOwnShared, stopSharing } from '../utils/algoShare';
 import { Account, pullAlgorithms, syncAlgorithms } from '../utils/algoSync';
 import { getFeed } from '../utils/feed';
+import { STARTING_POINTS } from '../utils/readyMade';
 import { addTopics } from '../utils/topics';
 import { showCustomToast } from './CustomToast';
 import { getUserPublicKey } from '../utils/profileUtils';
@@ -24,31 +25,6 @@ interface BYOAlgorithmProps {
   pool: SimplePool | null;
   nostrExists: boolean | null;
 }
-
-const STARTING_POINTS: { description: string; settings: Partial<AlgorithmSettings> }[] = [
-  {
-    description: 'The best of the last day',
-    settings: {
-      name: 'Catch me up', byoReplies: false, maxPerPerson: 2, windowHours: 24,
-      weights: { ...NO_WEIGHTS, network: 2, replies: 2, zaps: 2, likes: 1, reposts: 1 }
-    }
-  },
-  {
-    description: 'What people you follow are responding to',
-    settings: {
-      name: 'Popular with my network', byoDegrees: 2, byoReplies: false, maxPerPerson: 2, windowHours: 24,
-      weights: { ...NO_WEIGHTS, recency: 1, network: 3 }
-    }
-  },
-  {
-    description: "People who don't post often, so you don't miss them",
-    settings: {
-      name: 'Quiet voices', byoReposts: false, byoReplies: false, maxPerPerson: 1, windowHours: 72,
-      weights: { ...NO_WEIGHTS, recency: 1, quiet: 3 }
-    }
-  },
-  { description: 'Everything in order, with no ranking', settings: { name: 'Newest first' } },
-];
 
 const NOTHING_TYPED: TypedTopics = { boost: '', mute: '' };
 
@@ -242,22 +218,25 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
         {syncNote}
         <p className="text-sm text-gray-400 mb-4">You decide what your feed shows, not a company. Pick a starting point, then change anything you like.</p>
         <div className="grid gap-3 sm:grid-cols-2">
-          {STARTING_POINTS.map(({ description, settings }) => (
+          {STARTING_POINTS.map(({ description, algorithm }) => (
             <button
-              key={settings.name}
+              key={algorithm.name}
               type="button"
               className="card p-4 text-left hover:border-violet-500 transition-colors"
               onClick={() => {
-                edit({ ...DEFAULT_ALGORITHM, ...settings });
+                edit(algorithm);
                 setChoosingStart(false);
                 setView('settings');
               }}
             >
-              <span className="block font-semibold text-white">{settings.name}</span>
+              <span className="block font-semibold text-white">{algorithm.name}</span>
               <span className="block text-sm text-gray-400">{description}</span>
             </button>
           ))}
         </div>
+        <p className="text-sm text-gray-400 mt-4">
+          Or <Link to="/algorithms" className="text-violet-400 hover:text-violet-300">browse the gallery</Link> for more ideas and algorithms other people have shared.
+        </p>
         {draft && <button type="button" onClick={() => setChoosingStart(false)} className="btn-secondary text-sm mt-4">Cancel</button>}
       </div>
     );
@@ -272,6 +251,7 @@ const BYOAlgorithm: React.FC<BYOAlgorithmProps> = ({ keyValue, pool, nostrExists
   return (
     <div className="page">
       <PageHeader title="Algorithms">
+        <Link to="/algorithms" className="btn-ghost text-sm px-3 py-2">Gallery</Link>
         <button type="button" onClick={() => leave(() => setChoosingStart(true))} className="btn-secondary text-sm flex items-center gap-1.5">
           <PlusIcon className="h-4 w-4" /> New
         </button>
