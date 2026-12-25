@@ -35,7 +35,7 @@ export function safeSetItem(key: string, value: string): boolean {
 export function readJson<T>(key: string, fallback: T): T {
   try {
     const value = localStorage.getItem(key);
-    return value ? JSON.parse(value) : fallback;
+    return (value ? JSON.parse(value) : null) ?? fallback;
   } catch {
     return fallback;
   }
@@ -62,7 +62,7 @@ const loadMetadataCache = () => metadataCache ??= readJson<MetadataCache>(METADA
 
 export function getMetadataFromCache(pubkey: string): Metadata | null {
   const cached = loadMetadataCache()[pubkey];
-  return cached && Date.now() - cached.timestamp < CACHE_EXPIRY_TIME ? normalizeMetadata(cached.data) : null;
+  return cached?.data && Date.now() - cached.timestamp < CACHE_EXPIRY_TIME ? normalizeMetadata(cached.data) : null;
 }
 
 export function setMetadataToCache(pubkey: string, metadata: any): void {

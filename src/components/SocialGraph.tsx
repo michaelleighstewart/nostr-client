@@ -146,6 +146,7 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
       setConnectedness(prev => ({ ...prev, [focus]: countFollowers(lists.values()) }));
     })().catch(err => {
       console.error('Error loading follows:', err);
+      if (!follows[focus] && focus === root) setError("Couldn't load your social graph. Please refresh to try again.");
       setConnectedness(prev => ({ ...prev, [focus]: new Map() }));
     });
   }, [focus, pool]);
@@ -354,10 +355,12 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
   handlers.current = { goTo, showMore };
 
   const hasPeople = isRanked && everyone.length > 0;
-  const isEmptyRoot = isRanked && focus === root && everyone.length === 0;
+  // Known before it's worked out who matters most, so an empty graph is never drawn first
+  const isRootKnown = !!root && !!follows[root];
+  const isEmptyRoot = isRootKnown && follows[root!].length === 0;
 
   useEffect(() => {
-    if (!root || isEmptyRoot || !containerRef.current) return;
+    if (!isRootKnown || isEmptyRoot || !containerRef.current) return;
     const network = new Network(containerRef.current, { nodes: nodesRef.current, edges: edgesRef.current }, NETWORK_OPTIONS);
     networkRef.current = network;
     // Drawn over the graph rather than added to it, so nobody gets moved around
@@ -415,15 +418,15 @@ const SocialGraph: React.FC<SocialGraphProps> = ({ keyValue, pool, nostrExists }
       networkRef.current = null;
       network.destroy();
     };
-  }, [root, isEmptyRoot]);
+  }, [root, isRootKnown, isEmptyRoot]);
 
   if (error) {
     return <div className="card p-8 mt-4 text-center text-red-400 text-sm">{error}</div>;
   }
 
-  if (!root || !focus || !selected) {
+  if (!isRootKnown || !focus || !selected) {
     return (
-      <div className="h-screen flex flex-col items-center justify-center">
+      <div className="h-[60vh] flex flex-col items-center justify-center">
         <Loading vCentered={false} />
         <p className="mt-2 text-sm text-gray-500">Loading social graph...</p>
       </div>
