@@ -10,6 +10,7 @@ import { useFeed } from '../utils/useFeed';
 import { useMutes } from '../utils/mutes';
 import Composer from './Composer';
 import FeedPlaceholders from './FeedPlaceholders';
+import FeedTabs from './FeedTabs';
 import Loading from './Loading';
 import NotesList from './NotesList';
 
@@ -91,6 +92,8 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
           <Link to="/generate-key" className="text-violet-400 hover:text-violet-300">create an account or sign in</Link> to join the conversation.
         </Welcome>
       )}
+
+      {!isLoggedIn && <FeedTabs />}
 
       {pubkey && (
         <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
