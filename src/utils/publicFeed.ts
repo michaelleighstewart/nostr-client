@@ -1,7 +1,7 @@
 import { Event, SimplePool } from 'nostr-tools';
 import { readJson, safeSetItem } from './cachingUtils';
+import { RELAYS } from './constants';
 import { getFollowedPubkeys } from './profileUtils';
-import { queryFast } from './relayPool';
 import { STARTER_AUTHORS, STARTER_CURATORS } from './starterAuthors';
 
 /**
@@ -20,37 +20,51 @@ const BLOCKED = new Set([
   '32e1827635450ebb3c5a7d12c1f8e7b2b514439ac10a67eef3d9fd9c5c68e245', // jb55's old key, reported compromised
 ]);
 
-// One stray follow shouldn't be enough to reach the public feed
-const MIN_CURATOR_FOLLOWS = 2;
-const MAX_AUTHORS = 1000;
-const CACHE_KEY = 'publicFeedAuthors';
+// One stray follow isn't enough to be trusted, so those notes are checked for junk
+const TRUSTED_FOLLOWS = 2;
+const MAX_AUTHORS = 3000;
+const CACHE_KEY = 'publicFeedPeople';
 const CACHE_EXPIRY = 24 * 60 * 60 * 1000;
+// No longer used
+localStorage.removeItem('publicFeedAuthors');
 
-interface CachedAuthors {
+export interface PublicFeed {
+  /** The curators, and people several of them follow */
+  trusted: string[];
+  /** People only one curator follows */
+  others: string[];
+}
+
+interface CachedFeed extends PublicFeed {
   curators: string;
-  authors: string[];
   timestamp: number;
 }
 
 /** Accounts shown to signed-out visitors. Never empty, so the feed can't fall back to everyone. */
-export async function getPublicFeedAuthors(pool: SimplePool): Promise<string[]> {
+export async function getPublicFeed(pool: SimplePool): Promise<PublicFeed> {
   const curators = FEED_CURATORS.join();
-  const cached = readJson<CachedAuthors | null>(CACHE_KEY, null);
-  if (cached?.curators === curators && Date.now() - cached.timestamp < CACHE_EXPIRY) {
-    return cached.authors;
-  }
-  const loading = refreshing ??= loadAuthors(pool, curators).finally(() => { refreshing = null; });
+  const saved = readJson<CachedFeed | null>(CACHE_KEY, null);
+  const cached = saved?.curators === curators ? saved : null;
+  if (cached && Date.now() - cached.timestamp < CACHE_EXPIRY) return cached;
+  const loading = refreshing ??= loadPeople(pool, curators).finally(() => { refreshing = null; });
   if (curators !== STARTER_CURATORS) return loading;
   loading.catch(error => console.warn('Could not update the public feed:', error));
-  // An old list is still better than the starter one, and the new one is ready for next time
-  return cached?.curators === curators ? cached.authors : STARTER_AUTHORS;
+  // An old list is still better than the starter one
+  return cached ?? { trusted: STARTER_AUTHORS, others: [] };
 }
 
-let refreshing: Promise<string[]> | null = null;
+/** Only the people worth recommending. */
+export const getTrustedAuthors = async (pool: SimplePool): Promise<string[]> => (await getPublicFeed(pool)).trusted;
 
-async function loadAuthors(pool: SimplePool, curators: string): Promise<string[]> {
+let refreshing: Promise<PublicFeed> | null = null;
+
+/** The newer list, if one is on its way. */
+export const getPublicFeedUpdate = (): Promise<PublicFeed> | null => refreshing;
+
+async function loadPeople(pool: SimplePool, curators: string): Promise<PublicFeed> {
   const newest = new Map<string, Event>();
-  for (const event of await queryFast(pool, { kinds: [3], authors: FEED_CURATORS })) {
+  // Not every relay has these lists, so the first to answer may have nothing
+  for (const event of await pool.querySync(RELAYS, { kinds: [3], authors: FEED_CURATORS })) {
     const existing = newest.get(event.pubkey);
     if (!existing || event.created_at > existing.created_at) newest.set(event.pubkey, event);
   }
@@ -62,16 +76,17 @@ async function loadAuthors(pool: SimplePool, curators: string): Promise<string[]
     }
   }
 
-  const needed = Math.min(MIN_CURATOR_FOLLOWS, FEED_CURATORS.length);
+  const needed = Math.min(TRUSTED_FOLLOWS, FEED_CURATORS.length);
   const followed = [...followCounts]
-    .filter(([pubkey, count]) => count >= needed && !BLOCKED.has(pubkey))
+    .filter(([pubkey]) => !BLOCKED.has(pubkey) && !FEED_CURATORS.includes(pubkey))
     .sort((a, b) => b[1] - a[1])
-    .map(([pubkey]) => pubkey);
-  const authors = [...new Set([...FEED_CURATORS, ...followed])].slice(0, MAX_AUTHORS);
+    .slice(0, MAX_AUTHORS - FEED_CURATORS.length);
+  const trusted = [...FEED_CURATORS, ...followed.filter(([, count]) => count >= needed).map(([pubkey]) => pubkey)];
+  const others = followed.filter(([, count]) => count < needed).map(([pubkey]) => pubkey);
 
   // A list built while some curators failed to load is usable now but not worth keeping
   if (newest.size === FEED_CURATORS.length) {
-    safeSetItem(CACHE_KEY, JSON.stringify({ curators, authors, timestamp: Date.now() }));
+    safeSetItem(CACHE_KEY, JSON.stringify({ curators, trusted, others, timestamp: Date.now() }));
   }
-  return authors;
+  return { trusted, others };
 }

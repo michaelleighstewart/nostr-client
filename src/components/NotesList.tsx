@@ -1,3 +1,4 @@
+import { FireIcon } from "@heroicons/react/24/solid";
 import { nip19, SimplePool } from "nostr-tools";
 import React, { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
@@ -6,7 +7,7 @@ import { ConnectionInfo, ExtendedEvent, Metadata } from "../utils/interfaces";
 import { useMutes } from "../utils/mutes";
 import NoteCard from "./NoteCard";
 
-interface Props extends Pick<FeedState, 'notes' | 'metadata' | 'following' | 'connections' | 'reasons'> {
+interface Props extends Pick<FeedState, 'notes' | 'metadata' | 'following' | 'connections' | 'reasons' | 'highlights'> {
     pool: SimplePool;
     nostrExists: boolean | null;
     keyValue: string;
@@ -14,17 +15,21 @@ interface Props extends Pick<FeedState, 'notes' | 'metadata' | 'following' | 'co
 
 const shortName = (pubkey: string) => `${nip19.npubEncode(pubkey).slice(0, 12)}...`;
 
-export default function NotesList({ notes, metadata, following, connections, reasons, pool, nostrExists, keyValue }: Props) {
+export default function NotesList({ notes, metadata, following, connections, reasons, highlights, pool, nostrExists, keyValue }: Props) {
     const muted = useMutes();
-    const visible = notes.filter(note => !muted.has(note.pubkey) && !muted.has(note.repostedEvent?.pubkey ?? ''));
+    const isShown = (note: ExtendedEvent) => !muted.has(note.pubkey) && !muted.has(note.repostedEvent?.pubkey ?? '');
     return (
         <div className="w-full space-y-3">
-            {visible.map(note => {
+            {notes.filter(isShown).flatMap(note => {
+                const highlight = highlights.get(note.id);
+                return highlight && isShown(highlight) ? [{ note, isHighlight: false }, { note: highlight, isHighlight: true }] : [{ note, isHighlight: false }];
+            }).map(({ note, isHighlight }) => {
                 const via = following.has(note.pubkey) ? undefined : connections.get(note.pubkey);
                 return (
                     <ListedNote
                         key={note.id}
                         note={note}
+                        isHighlight={isHighlight}
                         author={metadata[note.pubkey]}
                         isFollowed={following.has(note.pubkey)}
                         via={via}
@@ -42,6 +47,8 @@ export default function NotesList({ notes, metadata, following, connections, rea
 
 interface ListedNoteProps {
     note: ExtendedEvent;
+    /** Here for being well liked, rather than for when it was posted */
+    isHighlight: boolean;
     author: Metadata | undefined;
     isFollowed: boolean;
     via: string | undefined;
@@ -54,7 +61,7 @@ interface ListedNoteProps {
 
 /** Only redrawn when something about this note changes, however long the list gets. */
 const ListedNote = React.memo(function ListedNote({
-    note, author, isFollowed, via, viaProfile, reasons, pool, nostrExists, keyValue
+    note, isHighlight, author, isFollowed, via, viaProfile, reasons, pool, nostrExists, keyValue
 }: ListedNoteProps) {
     const navigate = useNavigate();
 
@@ -78,7 +85,13 @@ const ListedNote = React.memo(function ListedNote({
     }, [isFollowed, via, viaProfile, reasons]);
 
     return (
-        <div data-note={note.id} data-posted-at={note.created_at}>
+        // Highlights are out of order, so they can't say how far down the reader is
+        <div {...(!isHighlight && { 'data-note': note.id, 'data-posted-at': note.created_at })}>
+            {isHighlight && (
+                <p className="flex items-center gap-1.5 text-xs font-medium text-violet-300 mb-1.5 px-1">
+                    <FireIcon className="h-3.5 w-3.5" /> Popular today
+                </p>
+            )}
             <NoteCard
                 event={note}
                 referencedNoteInput={null}

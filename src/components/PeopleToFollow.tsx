@@ -2,7 +2,7 @@ import { SimplePool } from 'nostr-tools';
 import { FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { isMachineData } from '../utils/noteUtils';
-import { getPublicFeedAuthors } from '../utils/publicFeed';
+import { getTrustedAuthors } from '../utils/publicFeed';
 import { queryFast } from '../utils/relayPool';
 import { Follows, useFollows } from '../utils/useFollows';
 import { useMutes } from '../utils/mutes';
@@ -73,7 +73,7 @@ function Suggestions({ topic, pool, follows }: { topic: string; pool: SimplePool
     let cancelled = false;
     const load = async () => {
       if (!topic) {
-        const authors = await getPublicFeedAuthors(pool);
+        const authors = await getTrustedAuthors(pool);
         if (!cancelled) setPeople(authors);
         return;
       }
