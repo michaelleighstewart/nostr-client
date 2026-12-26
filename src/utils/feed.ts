@@ -94,6 +94,8 @@ export class Feed {
   /** Set while the notes further down a ranked feed are still being worked out */
   private ranking: Promise<void> | null = null;
   private source: FeedSource | null = null;
+  /** People have joined the public feed whose earlier notes haven't been loaded */
+  private isWidened = false;
   /** Goes up with each load, so results for a feed the user has left are dropped */
   private loadId = 0;
   private through = Infinity;
@@ -198,6 +200,7 @@ export class Feed {
     clearTimeout(this.pollTimer);
     this.loader = null;
     this.upcoming = null;
+    if (!keepSource) this.isWidened = false;
     this.ranked = [];
     this.ranking = null;
     this.through = Infinity;
@@ -275,6 +278,7 @@ export class Feed {
       this.set({ status: 'ready' });
       this.schedulePoll();
       this.loadLiked();
+      this.loadWidened();
     } catch (error) {
       if (!isCurrent()) return;
       console.warn('Could not load the feed:', error);
@@ -305,11 +309,21 @@ export class Feed {
     });
   }
 
-  /** Checks for new notes from more people once the up to date public list arrives. What's on screen stays. */
+  /** Brings in more people once the up to date public list arrives. What's on screen stays. */
   private widenSource(source: FeedSource) {
     getPublicFeedUpdate()?.then(update => {
-      if (this.source === source) this.source = publicSource(update, source.authors.filter(author => !source.unvetted?.has(author)));
+      if (this.source !== source) return;
+      this.source = publicSource(update, source.authors.filter(author => !source.unvetted?.has(author)));
+      this.isWidened = this.source.authors.length > source.authors.length;
+      if (this.state.status === 'ready') this.loadWidened();
     }).catch(() => { /* carry on with the list we have */ });
+  }
+
+  /** Loads what the people just added posted lately. Ranked feeds don't page through notes, so they pick it up next time. */
+  private loadWidened() {
+    if (!this.isWidened || !this.loader) return;
+    this.isWidened = false;
+    this.load(this.state.algorithm, true);
   }
 
   /** Finds what was well received lately, for the public feed. Does nothing if that was done not long ago. */
