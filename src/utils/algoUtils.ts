@@ -1,7 +1,7 @@
 import { SimplePool } from 'nostr-tools';
 import { AlgorithmSettings, validPeople } from './algoStorage';
 import { Connection, getSecondDegree } from './followGraph';
-import { getPublicFeedAuthors } from './publicFeed';
+import { PublicFeed, getPublicFeed } from './publicFeed';
 
 export interface FeedSource {
   authors: string[];
@@ -9,7 +9,13 @@ export interface FeedSource {
   connections: Connection[];
   /** The user follows nobody, so these are the public feed's authors */
   isPublic: boolean;
+  /** People in `authors` whose notes are only shown if they aren't junk */
+  unvetted?: Set<string>;
 }
+
+/** The public feed, along with anyone given. */
+export const publicSource = ({ trusted, others }: PublicFeed, also: string[] = []): FeedSource =>
+  ({ authors: [...new Set([...also, ...trusted, ...others])], connections: [], isPublic: true, unvetted: new Set(others) });
 
 /** Whose notes the feed is made of. Only needs working out once per algorithm. */
 export async function getFeedSource(
@@ -17,8 +23,7 @@ export async function getFeedSource(
 ): Promise<FeedSource> {
   if (algorithm?.people?.length) return { authors: validPeople(algorithm.people), connections: [], isPublic: false };
   if (!following.some(followed => followed !== pubkey)) {
-    const authors = [...new Set([...following, ...await getPublicFeedAuthors(pool)])];
-    return { authors, connections: [], isPublic: true };
+    return publicSource(await getPublicFeed(pool), following);
   }
   if (!algorithm || algorithm.byoDegrees < 2) return { authors: following, connections: [], isPublic: false };
   const connections = await getSecondDegree(pool, pubkey, following);

@@ -1,17 +1,19 @@
 import { Event, SimplePool } from 'nostr-tools';
 import { AlgorithmSettings, getAlgorithms } from './algoStorage';
 import { pullAlgorithms } from './algoSync';
-import { FeedSource, getFeedSource, isReply } from './algoUtils';
+import { FeedSource, getFeedSource, isReply, publicSource } from './algoUtils';
 import { cacheNotes, getCachedNotes, readJson, safeSetItem } from './cachingUtils';
 import { RELAYS } from './constants';
 import { AUTHORS_PER_REQUEST, FeedLoader, Page } from './feedLoader';
+import { isJunk } from './firehoseFilter';
 import { ExtendedEvent, Metadata } from './interfaces';
 import { loadMetadata } from './metadataLoader';
 import { isMachineData } from './noteUtils';
 import { getFollowedPubkeys, getUserPublicKey } from './profileUtils';
-import { getPublicFeedAuthors } from './publicFeed';
+import { getPublicFeed, getPublicFeedUpdate } from './publicFeed';
 import { FIRST_CANDIDATES, attachRelated, fetchActivity, rankWindow, takeNotes } from './rankedFeed';
 import { RankedNote, isRanked, needsEngagement, subjectId } from './ranking';
+import { LIKED_EXPIRY, getWellLiked, placeBetween } from './wellLiked';
 import { areRelaysAnswering, fetchLatest, queryFast, queryRelay } from './relayPool';
 
 const PAGE_SIZE = 20;
@@ -19,6 +21,8 @@ const POLL_INTERVAL = 30 * 1000;
 /** Notes can reach relays late, so each check looks back a little further than the last one */
 const POLL_OVERLAP = 2 * 60;
 const POLL_LIMIT = 100;
+/** Notes between each well-liked one */
+const LIKED_GAP = 4;
 const RETRY_DELAY = 5000;
 /** Coming back to the feed after this long starts from the newest notes */
 const RESTART_AFTER = 30 * 60 * 1000;
@@ -51,6 +55,8 @@ export interface FeedState {
   /** Why ranked notes are where they are */
   reasons: Map<string, string[]>;
   metadata: Record<string, Metadata>;
+  /** Well-liked notes in the public feed, by the id of the note each one goes below */
+  highlights: Map<string, ExtendedEvent>;
   /** A newer version of an algorithm, changed from the feed and not yet used by it */
   tuned: AlgorithmSettings | null;
 }
@@ -74,7 +80,7 @@ export class Feed {
   state: FeedState = {
     notes: [], pending: [], status: 'loading', loadingMore: false, stalled: false, ended: false, pubkey: null,
     algorithm: null, algorithms: [], following: new Set(), connections: new Map(), isPublic: false,
-    reasons: new Map(), metadata: {}, tuned: null
+    reasons: new Map(), metadata: {}, highlights: new Map(), tuned: null
   };
   /** The note at the top of the screen and how far down it was, for coming back */
   anchor: { id: string; top: number } | null = null;
@@ -96,6 +102,9 @@ export class Feed {
   private polledAt = 0;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Best first. Not all of them have a place yet. */
+  private liked: ExtendedEvent[] = [];
+  private likedAt = 0;
   private deleted = new Set<string>();
 
   constructor(private viewer: Viewer) {}
@@ -220,6 +229,11 @@ export class Feed {
       if (!keepSource || !this.source) await this.findSource(algorithm, isCurrent);
       if (!isCurrent() || !this.source) return;
       const { authors } = this.source;
+      if (!this.source.isPublic && this.liked.length > 0) {
+        this.liked = [];
+        this.likedAt = 0;
+        this.set({ highlights: new Map() });
+      }
       const included = new Set([...authors, pubkey]);
       this.set({ notes: this.state.notes.filter(note => included.has(note.pubkey)) });
 
@@ -249,13 +263,18 @@ export class Feed {
       this.loader = new FeedLoader(
         (relay, filter) => queryRelay(pool, relay, filter), RELAYS, chunk(authors, AUTHORS_PER_REQUEST), this.kinds(algorithm),
         event => this.belongs(event, algorithm),
-        events => { this.prepare(events).then(notes => { if (isCurrent()) this.add(notes); }); });
+        events => { this.prepare(events).then(notes => { 
+          if (!isCurrent()) return;
+          this.add(notes);
+          this.revealAtTop();
+        }); });
       const hadNotes = this.state.notes.length > 0;
       await this.showNextPage(isCurrent);
       if (!isCurrent()) return;
       if (hadNotes && (this.view?.atTop() ?? true)) this.reveal();
       this.set({ status: 'ready' });
       this.schedulePoll();
+      this.loadLiked();
     } catch (error) {
       if (!isCurrent()) return;
       console.warn('Could not load the feed:', error);
@@ -268,19 +287,58 @@ export class Feed {
     const { pool } = this.viewer;
     const { pubkey } = this.state;
     if (!pubkey) {
-      const authors = await getPublicFeedAuthors(pool);
-      if (isCurrent()) this.source = { authors, connections: [], isPublic: true };
+      const source = publicSource(await getPublicFeed(pool));
+      if (!isCurrent()) return;
+      this.source = source;
+      this.widenSource(source);
       return;
     }
     const following = await this.getFollowing(pubkey);
     const source = await getFeedSource(pool, algorithm, pubkey, following);
     if (!isCurrent()) return;
     this.source = source;
+    if (source.isPublic) this.widenSource(source);
     this.set({
       following: new Set(following),
       isPublic: source.isPublic,
       connections: new Map(source.connections.map(({ pubkey, via }) => [pubkey, via]))
     });
+  }
+
+  /** Checks for new notes from more people once the up to date public list arrives. What's on screen stays. */
+  private widenSource(source: FeedSource) {
+    getPublicFeedUpdate()?.then(update => {
+      if (this.source === source) this.source = publicSource(update, source.authors.filter(author => !source.unvetted?.has(author)));
+    }).catch(() => { /* carry on with the list we have */ });
+  }
+
+  /** Finds what was well received lately, for the public feed. Does nothing if that was done not long ago. */
+  private async loadLiked() {
+    const { pool } = this.viewer;
+    if (!this.source?.isPublic || Date.now() - this.likedAt < LIKED_EXPIRY) return;
+    this.likedAt = Date.now();
+    try {
+      // More people make for a better count
+      await getPublicFeedUpdate()?.catch(() => null);
+      const { source } = this;
+      if (!source?.isPublic) return;
+      const liked = await this.prepare(await getWellLiked(pool, source.authors, pubkey => !source.unvetted?.has(pubkey) && source.authors.includes(pubkey)));
+      if (!this.source?.isPublic) return;
+      this.liked = liked.filter(note => !this.deleted.has(note.id));
+      this.placeLiked(this.view?.readDownTo() ?? Infinity);
+      this.checkDeleted(liked);
+    } catch (error) {
+      console.warn('Could not load well-liked notes:', error);
+    }
+  }
+
+  private placeLiked(readTo?: number) {
+    if (this.liked.length === 0) return;
+    const { notes, highlights } = this.state;
+    const placed = placeBetween(notes, this.liked, highlights, LIKED_GAP, readTo);
+    if (placed.size === highlights.size && [...placed].every(([above, note]) => highlights.get(above) === note)) return;
+    this.set({ highlights: placed });
+    this.loadProfiles([...placed.values()]);
   }
 
   /** Uses the follow list from last time, and starts again if it turns out to have changed. */
@@ -325,6 +383,7 @@ export class Feed {
   private belongs(event: Event, algorithm: AlgorithmSettings | null): boolean {
     if (event.kind !== 1) return true;
     if (!event.content.trim() || isMachineData(event.content)) return false;
+    if (this.source?.unvetted?.has(event.pubkey) && isJunk(event)) return false;
     return !algorithm || (isReply(event.tags) ? algorithm.byoReplies : algorithm.byoPosts);
   }
 
@@ -408,7 +467,7 @@ export class Feed {
   /** Adds notes below what's on screen, and holds back the ones that would push it down. */
   private add(incoming: ExtendedEvent[]) {
     const { notes, pending } = this.state;
-    const known = new Set([...notes, ...pending].flatMap(note => [note.id, note.repostedEvent?.id ?? note.id]));
+    const known = new Set([...notes, ...pending, ...this.state.highlights.values()].flatMap(note => [note.id, note.repostedEvent?.id ?? note.id]));
     const fresh = [...incoming].sort(byNewest).filter(note => {
       const subject = note.repostedEvent?.id ?? note.id;
       if (this.deleted.has(note.id) || known.has(note.id) || known.has(subject)) return false;
@@ -424,6 +483,7 @@ export class Feed {
       notes: below.length > 0 ? [...notes, ...below].sort(byNewest) : notes,
       pending: above.length > 0 ? [...pending, ...above].sort(byNewest) : pending
     });
+    this.placeLiked(readTo);
     this.loadProfiles(fresh);
     this.checkDeleted(fresh);
     this.save();
@@ -437,9 +497,18 @@ export class Feed {
     const joined = notes.length === 0 || this.through <= notes[0].created_at;
     const kept = joined ? notes : notes.filter(note => note.created_at >= this.through);
     this.set({ notes: [...pending, ...kept].sort(byNewest), pending: [] });
+    this.placeLiked();
     this.anchor = null;
     this.save();
   };
+
+  /** The public feed keeps itself up to date while the reader is at the top. */
+  private revealAtTop() {
+    if (!this.source?.isPublic || this.state.pending.length === 0 || !this.view?.atTop()) return;
+    // From the very top, the browser doesn't scroll down to make up for what's added
+    window.scrollTo(0, 0);
+    this.reveal();
+  }
 
   /** Puts the user's own new post at the top. */
   addOwn(event: Event) {
@@ -454,8 +523,13 @@ export class Feed {
   remove(id: string) {
     this.deleted.add(id);
     const kept = (note: ExtendedEvent) => note.id !== id && note.repostedEvent?.id !== id;
-    this.set({ notes: this.state.notes.filter(kept), pending: this.state.pending.filter(kept) });
+    this.set({ notes: this.state.notes.filter(kept), pending: this.state.pending.filter(kept), highlights: this.keptHighlights() });
     this.save();
+  }
+
+  private keptHighlights() {
+    this.liked = this.liked.filter(note => !this.deleted.has(note.id));
+    return new Map([...this.state.highlights].filter(([, note]) => !this.deleted.has(note.id)));
   }
 
   private save() {
@@ -481,7 +555,7 @@ export class Feed {
     if (removed.length === 0) return;
     removed.forEach(id => this.deleted.add(id));
     const kept = (note: ExtendedEvent) => !this.deleted.has(note.id);
-    this.set({ notes: this.state.notes.filter(kept), pending: this.state.pending.filter(kept) });
+    this.set({ notes: this.state.notes.filter(kept), pending: this.state.pending.filter(kept), highlights: this.keptHighlights() });
     this.save();
   }
 
@@ -511,7 +585,9 @@ export class Feed {
     const notes = await this.prepare(loader.claim([...new Map(answers.flatMap(({ events }) => events).map(event => [event.id, event])).values()]));
     if (loadId !== this.loadId) return;
     this.add(notes);
+    this.revealAtTop();
     this.schedulePoll();
+    this.loadLiked();
   }
 }
 

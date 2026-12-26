@@ -30,7 +30,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
   const feed = useFeed({ pool, isLoggedIn, nostrExists: !!nostrExists, keyValue }, listRef);
   const {
     notes, pending: allPending, status, loadingMore, stalled, ended, pubkey, algorithm, algorithms, following, connections,
-    isPublic, reasons, metadata, tuned
+    isPublic, reasons, metadata, highlights, tuned
   } = feed.state;
   const muted = useMutes();
   const pending = allPending.filter(note => !muted.has(note.pubkey) && !muted.has(note.repostedEvent?.pubkey ?? ''));
@@ -154,6 +154,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
           following={following}
           connections={connections}
           reasons={reasons}
+          highlights={highlights}
           pool={pool}
           nostrExists={nostrExists}
           keyValue={keyValue}

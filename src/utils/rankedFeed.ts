@@ -22,7 +22,7 @@ const GRACE = 1500;
 const TIME_LIMIT = 15 * 1000;
 const LIKES_TIME_LIMIT = 4000;
 /** The one with the most likes goes first */
-const LIKES_RELAYS = [...RELAYS].sort((a, b) => Number(b.includes('primal')) - Number(a.includes('primal')));
+export const LIKES_RELAYS = [...RELAYS].sort((a, b) => Number(b.includes('primal')) - Number(a.includes('primal')));
 /** Likes far outnumber notes, so look back less far for them */
 const MAX_LIKES_HOURS = 72;
 
@@ -61,8 +61,8 @@ function gather(pool: SimplePool, work: (ask: Ask) => Promise<boolean>, known: E
 }
 
 /** Asks one relay for everything of these kinds that people posted since then, paging back when it cuts its answer short. */
-async function askSince(ask: Ask, authors: string[], kinds: number[], since: number): Promise<boolean> {
-  const answers = await Promise.all(chunk(authors, AUTHORS_PER_REQUEST).map(async group => {
+export async function askSince(ask: Ask, authors: string[], kinds: number[], since: number, groupSize = AUTHORS_PER_REQUEST): Promise<boolean> {
+  const answers = await Promise.all(chunk(authors, groupSize).map(async group => {
     const seen = new Set<string>();
     let until: number | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
