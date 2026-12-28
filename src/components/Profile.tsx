@@ -17,6 +17,7 @@ import { lookUpProfile, parseProfile, relayNames } from "../utils/profileLoader"
 import { normalizeMetadata, setMetadataToCache } from "../utils/cachingUtils";
 import { RELAYS } from "../utils/constants";
 import ProfileEditor from "./ProfileEditor";
+import ShareButton from "./ShareButton";
 import { showCustomToast } from "./CustomToast";
 import { useLayoutEffect } from "react";
 import { setMuted, useMutes } from "../utils/mutes";
@@ -381,7 +382,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                 <ProfileEditor pool={pool} nostrExists={nostrExists} keyValue={keyValue}
                     onSaved={handleSaved} onCancel={() => setEditing(false)} />
             ) : profileData ? (
-                <div className="card p-6 mb-6">
+                <div className="card p-6 mb-6 relative">
+                    <div className="absolute top-3 right-3">
+                        <ShareButton path={`/profile/${profileNpub}`} title={profileData.name || 'A profile on Nostr'} />
+                    </div>
                     <div className="flex flex-col items-center text-center">
                         <button type="button" className="p-0 mb-4 bg-transparent rounded-full" disabled={!profileData.picture}
                             aria-label="View picture" onClick={() => setSelectedImage(profileData.picture ?? null)}>

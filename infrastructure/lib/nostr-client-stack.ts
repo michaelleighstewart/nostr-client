@@ -9,6 +9,7 @@ import {HttpsRedirect} from 'aws-cdk-lib/aws-route53-patterns';
 import {CloudFrontTarget} from 'aws-cdk-lib/aws-route53-targets';
 import {Certificate} from "aws-cdk-lib/aws-certificatemanager";
 import {StringParameter} from 'aws-cdk-lib/aws-ssm';
+import {LinkPreviews} from './link-previews';
 
 interface NostrClientStackProps extends StackProps {
   readonly environmentName: string;
@@ -38,6 +39,11 @@ export class NostrClientStack extends Stack {
       removalPolicy: RemovalPolicy.DESTROY
     });
 
+    const previews = new LinkPreviews(this, 'LinkPreviews_' + env, {
+      environmentName: env,
+      siteUrl: 'https://' + (env == 'prod' ? 'ghostcopywrite.com' : env + '.ghostcopywrite.com')
+    });
+
     const siteDistribution = new CloudFrontWebDistribution(this, "GhostcopywriteSiteDistribution_" + props!.environmentName!, {
       originConfigs: [{
           customOriginSource: {
@@ -45,7 +51,8 @@ export class NostrClientStack extends Stack {
               originProtocolPolicy: OriginProtocolPolicy.HTTP_ONLY
           },
           behaviors: [{
-            isDefaultBehavior: true
+            isDefaultBehavior: true,
+            functionAssociations: [previews.association]
           }]
       }],
       viewerCertificate: ViewerCertificate.fromAcmCertificate(certificate, {

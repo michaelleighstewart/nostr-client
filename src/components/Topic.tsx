@@ -5,11 +5,13 @@ import { Link, useNavigationType, useParams, useSearchParams } from 'react-route
 import { useMutes } from '../utils/mutes';
 import { useViewer } from '../utils/noteStats';
 import { TopicSource, getTopicFeed } from '../utils/topicFeed';
+import { topicPath } from '../utils/topics';
 import { useKeepPlace } from '../utils/useFeed';
 import FeedPlaceholders from './FeedPlaceholders';
 import Loading from './Loading';
 import NoteRow from './NoteRow';
 import NotesList from './NotesList';
+import ShareButton from './ShareButton';
 import { EmptyState, PageHeader } from './ui';
 
 interface TopicProps {
@@ -38,6 +40,7 @@ export default function Topic(props: TopicProps) {
     <div className="page">
       <PageHeader title={`#${topic}`} back>
         {viewer && <Link to={`/people-to-follow?hashtag=${encodeURIComponent(topic.toLowerCase())}`} className="text-sm text-violet-400 hover:text-violet-300">Find people</Link>}
+        <ShareButton path={topicPath(topic)} title={`#${topic} on Nostr`} />
       </PageHeader>
       <div className="flex gap-2 mb-3">
         <button type="button" aria-pressed={source === 'known'} className={`tab ${source === 'known' ? 'tab-active' : ''}`} onClick={() => setParams({}, { replace: true })}>Popular people</button>
