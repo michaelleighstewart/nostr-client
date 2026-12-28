@@ -15,7 +15,7 @@ export const isMachineData = (content: string) => {
             return true;
         } catch { /* just text that starts with a bracket */ }
     }
-    return text.length > 100 && !/\s/.test(text) && /^[\w+/=:.-]+$/.test(text) && !/^https?:/.test(text);
+    return text.length > 100 && !/\s/.test(text) && /^[\w+/=:.-]+$/.test(text) && !/^(?:https?|nostr):/.test(text);
 };
 
 export const fetchData = async (pool: SimplePool | null, _since: number, append: boolean = false, _until: number = 0,

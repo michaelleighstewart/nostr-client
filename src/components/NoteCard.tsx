@@ -13,6 +13,7 @@ import NoteActions, { RepostMenu } from './NoteActions';
 import { HASHTAG } from '../utils/compose';
 import { loadMetadata } from '../utils/metadataLoader';
 import { timeAgo } from '../utils/format';
+import { topicPath } from '../utils/topics';
 import NoteImages from './NoteImages';
 import ParentPreview, { HiddenNote } from './ParentPreview';
 import { useMutes } from '../utils/mutes';
@@ -200,7 +201,7 @@ const withEmoji = (text: string, emoji: Map<string, string>): React.ReactNode =>
                     {line.split(HASHTAG).map((segment, segmentIndex) => {
                       if (segmentIndex % 2 === 1) {
                         return (
-                          <Link key={segmentIndex} to={`/people-to-follow?hashtag=${segment}`}
+                          <Link key={segmentIndex} to={topicPath(segment)}
                             className="text-violet-400 hover:underline" onClick={(e) => e.stopPropagation()}>
                             #{segment}
                           </Link>
@@ -448,7 +449,7 @@ const withEmoji = (text: string, emoji: Map<string, string>): React.ReactNode =>
               .map((hashtag) => (
                 <Link
                   key={hashtag}
-                  to={`/people-to-follow?hashtag=${hashtag}`}
+                  to={topicPath(hashtag)}
                   className="text-xs text-violet-400 bg-violet-500/10 rounded-full px-2.5 py-0.5 hover:bg-violet-500/20 transition-colors"
                   onClick={(e) => e.stopPropagation()}
                 >

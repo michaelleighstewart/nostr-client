@@ -10,22 +10,38 @@ const MAX_MENTIONS = 10;
 const REMEMBERED = 5000;
 
 const ADULT = /\b(?:nsfw|porn\w*|xxx|hentai|onlyfans|nudes?|naked|sex|sexy|boobs?|milf)\b/i;
+/** Adverts for abuse material, which turn up under ordinary hashtags */
+const ABUSE = /\b(?:incest|underage|jailbait|preteens?|child ?porn)\b/i;
 const GIVEAWAY = /\b(?:air ?drops?|give ?aways?|(?:free|win|claim)\s+(?:\S+\s+){0,2}(?:eth|btc|sol|usdt|crypto|bitcoin|tokens?))\b/i;
 const LINK = /https?:\/\/\S+/g;
 
-/** What's left when links, mentions, emoji, numbers and punctuation are taken out, as spammers vary those. */
+/** What's left when links, mentions, emoji, numbers, codes and punctuation are taken out, as spammers vary those. */
 const wording = (content: string) =>
-  content.toLowerCase().replace(LINK, ' ').replace(/nostr:\w+/g, ' ').replace(/[^\p{L}]+/gu, ' ').trim();
+  content.toLowerCase().replace(LINK, ' ').replace(/nostr:\w+/g, ' ').replace(/[\p{L}\d]*\d[\p{L}\d]*/gu, ' ').replace(/[^\p{L}]+/gu, ' ').trim();
+
+const isGiveaway = (content: string) => GIVEAWAY.test(content) && content.search(LINK) >= 0;
+
+function hasTooManyHashtags({ content, tags }: Pick<Event, 'content' | 'tags'>): boolean {
+  return tags.filter(([name]) => name === 't').length > MAX_HASHTAGS || (content.match(/(?:^|\s)#\p{L}/gu)?.length ?? 0) > MAX_HASHTAGS;
+}
+
+/**
+ * Whether a reply is a scam or advert. Less strict than for notes from strangers, as replies
+ * in a long conversation mention many people, and may well use words that adverts do.
+ */
+export const isSpamReply = (reply: Pick<Event, 'content' | 'tags'>): boolean =>
+  isGiveaway(reply.content) || hasTooManyHashtags(reply) || ABUSE.test(reply.content) || isMachineData(reply.content);
 
 /** Whether a note is spam, adult or not meant for people, judging by nothing but itself. */
-export function isJunk({ content, tags }: Pick<Event, 'content' | 'tags'>): boolean {
+export function isJunk(note: Pick<Event, 'content' | 'tags'>): boolean {
+  const { content, tags } = note;
   if (!content.trim() || isMachineData(content)) return true;
   if (tags.some(([name]) => name === 'content-warning')) return true;
   const hashtags = tags.filter(([name]) => name === 't').map(([, topic]) => topic ?? '');
-  if (hashtags.length > MAX_HASHTAGS || (content.match(/(?:^|\s)#\p{L}/gu)?.length ?? 0) > MAX_HASHTAGS) return true;
+  if (hasTooManyHashtags(note)) return true;
   if (tags.filter(([name]) => name === 'p').length > MAX_MENTIONS) return true;
-  if (ADULT.test(content) || hashtags.some(topic => ADULT.test(topic))) return true;
-  return GIVEAWAY.test(content) && content.search(LINK) >= 0;
+  if (ABUSE.test(content) || ADULT.test(content) || hashtags.some(topic => ADULT.test(topic))) return true;
+  return isGiveaway(content);
 }
 
 function remember(seen: Set<string>, item: string) {

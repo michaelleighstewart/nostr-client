@@ -11,6 +11,7 @@ import Loading from './Loading';
 import { showCustomToast } from './CustomToast';
 import { Helmet } from 'react-helmet-async';
 import { getParentId } from '../utils/algoUtils';
+import { isSpamReply } from '../utils/firehoseFilter';
 import { useMutes } from '../utils/mutes';
 import { countEvent, useViewer } from '../utils/noteStats';
 import Composer from './Composer';
@@ -43,6 +44,17 @@ const toEventId = (id: string | undefined): string | undefined => {
   return id;
 };
 
+/** Takes out spam, along with anything said in answer to it. */
+function separateSpam(replies: Reply[], isSpam: (reply: Reply) => boolean): { kept: Reply[]; spam: Reply[] } {
+  const spam = replies.filter(isSpam);
+  const kept = replies.filter(reply => !isSpam(reply)).map(reply => {
+    const nested = separateSpam(reply.replies, isSpam);
+    spam.push(...nested.spam);
+    return { ...reply, replies: nested.kept };
+  });
+  return { kept, spam };
+}
+
 /** Starts afresh for each note, so nothing is left over from the one before. */
 const Note: React.FC<PostProps> = props => {
   const { id: idParam } = useParams<{ id: string }>();
@@ -62,6 +74,7 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
   const isLoggedIn = nostrExists || !!keyValue;
   const isPoolReady = useRelaysReady(pool);
   const [event, setEvent] = useState<ExtendedEvent | null>(null);
+  const [showSpam, setShowSpam] = useState(false);
 
   const navigate = useNavigate();
 
@@ -163,6 +176,12 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
   }, [pool, parentId]);
   const shownEvent = useMemo(() => event && { ...event, repliedEvent: parent }, [event, parent]);
 
+  const { kept, spam } = useMemo(() => separateSpam(
+    Object.values(threadedReplies),
+    // The user's own replies shouldn't seem to have gone missing
+    reply => reply.pubkey !== viewer && reply.pubkey !== post?.pubkey && isSpamReply(reply)
+  ), [threadedReplies, viewer, post?.pubkey]);
+
   const addReply = (event: Event) => {
     countEvent(event);
     setAllRepliesNew(prevReplies => ({ ...prevReplies, [event.id]: { ...event, reactions: [], replies: [], hashtags: [] } }));
@@ -187,7 +206,21 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
     return <div className="h-screen"><Loading vCentered={false} /></div>;
   }
 
-  const visibleReplies = Object.values(threadedReplies).filter(reply => !muted.has(reply.pubkey));
+  const oldestFirst = (replies: Reply[]) => replies.filter(reply => !muted.has(reply.pubkey)).sort((a, b) => a.created_at - b.created_at);
+  const visibleReplies = oldestFirst(kept);
+  const hiddenReplies = oldestFirst(spam);
+  const showReply = (reply: Reply) => (
+    <ThreadedReply
+      key={reply.id}
+      reply={reply}
+      depth={0}
+      pool={pool}
+      nostrExists={nostrExists}
+      keyValue={keyValue}
+      metadata={metadata}
+      setMetadata={setMetadata}
+    />
+  );
   const title = `Note by ${metadata[post.pubkey]?.name || shortNpub(post.pubkey)} on Ghostcopywrite`;
   const description = post.content.slice(0, 200) + (post.content.length > 200 ? '...' : '');
   const url = `https://ghostcopywrite.com/note/${id}`;
@@ -253,21 +286,14 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
 {visibleReplies.length === 0 ? (
   <p>No replies yet</p>
 ) : (
-  visibleReplies
-    .sort((a, b) => a.created_at - b.created_at)
-    .map(reply => (
-      <ThreadedReply
-        key={reply.id}
-        reply={reply}
-        depth={0}
-        pool={pool}
-        nostrExists={nostrExists}
-        keyValue={keyValue}
-        metadata={metadata}
-        setMetadata={setMetadata}
-      />
-    ))
+  visibleReplies.map(showReply)
 )}
+      {hiddenReplies.length > 0 && (
+        <button type="button" onClick={() => setShowSpam(!showSpam)} aria-expanded={showSpam} className="btn-ghost text-sm text-gray-400">
+          {showSpam ? 'Hide' : 'Show'} {hiddenReplies.length} {hiddenReplies.length === 1 ? 'reply that looks' : 'replies that look'} like spam
+        </button>
+      )}
+      {showSpam && hiddenReplies.map(showReply)}
     </div>
   );
 };
