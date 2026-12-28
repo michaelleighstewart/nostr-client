@@ -5,6 +5,7 @@ import { LightningAddress } from "@getalby/lightning-tools";
 import { Event, SimplePool } from "nostr-tools";
 import { getMetadataFromCache } from "./cachingUtils";
 import { API_URLS } from "./apiConstants";
+import { removeHiddenDetails } from "./mediaPrivacy";
 import { fetchLatest, publishEvent, signEvent } from "./relayPool";
 import { ExtendedEvent, User } from "./interfaces";
 
@@ -180,7 +181,15 @@ export class UploadError extends Error {}
 
 /** Uploads an image or video, signed with the user's key, and returns its public URL. */
 export async function uploadFile(file: File, nostrExists: boolean | null, keyValue: string | null): Promise<string> {
-  if (file.size > MAX_UPLOAD_BYTES) throw new UploadError('Files can be up to 4.4 MB');
+  const checkSize = () => { if (file.size > MAX_UPLOAD_BYTES) throw new UploadError('Files can be up to 4.4 MB'); };
+  checkSize();
+  try {
+    file = await removeHiddenDetails(file);
+  } catch (error) {
+    console.error('Error removing hidden details:', error);
+    throw new UploadError("We couldn't remove hidden details, such as location, from that file, so it wasn't uploaded");
+  }
+  checkSize();
 
   const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   const auth = await signEvent({

@@ -2,6 +2,7 @@ import { ClipboardDocumentIcon, EyeIcon, EyeSlashIcon } from '@heroicons/react/2
 import { SimplePool, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { FormEvent, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { markAccountCreated } from '../utils/followUtils';
 import { UploadError, uploadFile, validatePrivateKey } from '../utils/helperFunctions';
 import { useViewer } from '../utils/noteStats';
 import { publishEvent, signEvent } from '../utils/relayPool';
@@ -80,6 +81,7 @@ function Create({ setKeyValue, pool }: { setKeyValue: (value: string) => void; p
         tags: [],
         content: JSON.stringify({ name: name.trim(), picture })
       }, false, nsec));
+      markAccountCreated(getPublicKey(nip19.decode(nsec).data as Uint8Array));
       // First, because signing in starts the page afresh
       navigate('/generate-key?welcome=1', { replace: true });
       setKeyValue(nsec);

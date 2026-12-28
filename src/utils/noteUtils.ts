@@ -1,7 +1,8 @@
 import { SimplePool, Event } from "nostr-tools";
 import { RELAYS } from "./constants";
 import { ExtendedEvent } from "./interfaces";
-import { fetchLatest } from "./relayPool";
+import { queryFast } from "./relayPool";
+import { embeddedNote } from "./reposts";
 import { isReply } from "./algoUtils";
 
 const AUTHORS_PER_REQUEST = 200;
@@ -106,9 +107,8 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                     if (repostedId) {
                         try {
                             // Many clients leave the content empty and rely on the e tag
-                            const repostedContent = event.content
-                                ? JSON.parse(event.content)
-                                : pool && await fetchLatest(pool, { ids: [repostedId] });
+                            const repostedContent = embeddedNote(event)
+                                ?? (pool && (await queryFast(pool, { ids: [repostedId] }, found => found > 0))[0]);
                             if (!repostedContent?.pubkey) return;
                             const repostedEvent: ExtendedEvent = {
                                 ...event,
@@ -159,7 +159,7 @@ export const fetchData = async (pool: SimplePool | null, _since: number, append:
                                 }
                             }
                         } catch (error) {
-                            console.error("Error parsing reposted content:", error);
+                            console.error("Error loading reposted note:", error);
                         }
                     }
                 }

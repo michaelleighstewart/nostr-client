@@ -2,7 +2,7 @@ import { Event, SimplePool } from 'nostr-tools';
 import { useSyncExternalStore } from 'react';
 import { showCustomToast } from '../components/CustomToast';
 import { readJson, safeSetItem } from './cachingUtils';
-import { Account, PeopleList, changePeopleList } from './followUtils';
+import { Account, ListUnavailableError, PeopleList, changePeopleList } from './followUtils';
 import { getFollowedPubkeys } from './profileUtils';
 import { fetchLatest, publishEvent, signEvent } from './relayPool';
 
@@ -60,7 +60,9 @@ export async function setMuted(account: Account, person: string, name: string, m
     return true;
   } catch (error) {
     console.error('Error changing mute list:', error);
-    showCustomToast(`Couldn't ${mute ? 'mute' : 'unmute'} ${name}. Please try again.`, 'error');
+    showCustomToast(error instanceof ListUnavailableError
+      ? "Some relays aren't responding, so we couldn't check who you've already muted. Please try again later."
+      : `Couldn't ${mute ? 'mute' : 'unmute'} ${name}. Please try again.`, 'error');
     return false;
   }
 }

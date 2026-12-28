@@ -18,6 +18,18 @@ export interface Account {
   keyValue: string;
 }
 
+const NEW_ACCOUNT_HOURS = 24;
+const createdKey = (pubkey: string) => `accountCreated_${pubkey}`;
+
+/** Remembers that an account was made here, so it can't have any lists yet. */
+export const markAccountCreated = (pubkey: string) => safeSetItem(createdKey(pubkey), JSON.stringify(Date.now()));
+
+/** Only for a while, because the account could since have been used somewhere else. */
+const isNewAccount = (pubkey: string) => Date.now() - readJson(createdKey(pubkey), 0) < NEW_ACCOUNT_HOURS * 60 * 60 * 1000;
+
+/** The user's current list may exist on a relay that isn't answering. */
+export class ListUnavailableError extends Error {}
+
 /**
  * These lists are a single event that gets replaced whole, so publishing from a
  * stale or empty copy wipes them. Start from the newest version we can find, and
@@ -30,7 +42,7 @@ async function loadPeopleList(pool: SimplePool, kind: number, pubkey: string, ba
 
   if (remote && (!backup || remote.created_at >= backup.created_at)) return remote;
   if (backup) return backup;
-  if (isKnownToExist || connected <= RELAYS.length / 2) throw new Error("Couldn't load your current list");
+  if (isKnownToExist || (connected <= RELAYS.length / 2 && !isNewAccount(pubkey))) throw new ListUnavailableError("Couldn't load your current list");
   return { created_at: 0, tags: [], content: '' };
 }
 
@@ -91,7 +103,9 @@ export const handleFollowUnfollow = async (
       return true;
     } catch (error) {
       console.error(`Error ${isFollowing ? 'unfollowing' : 'following'} user:`, error);
-      showCustomToast(`Couldn't ${isFollowing ? 'unfollow' : 'follow'} them. Please try again.`, "error");
+      showCustomToast(error instanceof ListUnavailableError
+        ? "Some relays aren't responding, so we couldn't check who you already follow. Please try again later."
+        : `Couldn't ${isFollowing ? 'unfollow' : 'follow'} them. Please try again.`, "error");
       return false;
     }
   };
