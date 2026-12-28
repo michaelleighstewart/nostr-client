@@ -2,7 +2,7 @@ import { Stack, StackProps } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import {Duration, RemovalPolicy} from 'aws-cdk-lib';
 import {Bucket} from 'aws-cdk-lib/aws-s3';
-import {CloudFrontWebDistribution, OriginProtocolPolicy, ViewerProtocolPolicy, ViewerCertificate} from 'aws-cdk-lib/aws-cloudfront';
+import {CfnDistribution, CloudFrontWebDistribution, HeadersFrameOption, HeadersReferrerPolicy, OriginProtocolPolicy, ResponseHeadersPolicy, ViewerProtocolPolicy, ViewerCertificate} from 'aws-cdk-lib/aws-cloudfront';
 import {BucketDeployment, CacheControl, Source} from 'aws-cdk-lib/aws-s3-deployment';
 import {HostedZone, ARecord, RecordTarget} from "aws-cdk-lib/aws-route53";
 import {HttpsRedirect} from 'aws-cdk-lib/aws-route53-patterns';
@@ -10,6 +10,7 @@ import {CloudFrontTarget} from 'aws-cdk-lib/aws-route53-targets';
 import {Certificate} from "aws-cdk-lib/aws-certificatemanager";
 import {StringParameter} from 'aws-cdk-lib/aws-ssm';
 import {LinkPreviews} from './link-previews';
+import {contentSecurityPolicy} from './security-headers';
 
 interface NostrClientStackProps extends StackProps {
   readonly environmentName: string;
@@ -68,6 +69,19 @@ export class NostrClientStack extends Stack {
       }]
     });
   
+    const headers = new ResponseHeadersPolicy(this, "GhostcopywriteHeaders_" + env, {
+      securityHeadersBehavior: {
+        contentSecurityPolicy: {contentSecurityPolicy, override: true},
+        strictTransportSecurity: {accessControlMaxAge: Duration.days(365), override: true},
+        contentTypeOptions: {override: true},
+        frameOptions: {frameOption: HeadersFrameOption.DENY, override: true},
+        referrerPolicy: {referrerPolicy: HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, override: true}
+      }
+    });
+    // This kind of distribution has no setting for it, and changing the kind would replace the live site
+    (siteDistribution.node.defaultChild as CfnDistribution)
+      .addPropertyOverride('DistributionConfig.DefaultCacheBehavior.ResponseHeadersPolicyId', headers.responseHeadersPolicyId);
+
     // Their names change with their contents. Old ones stay for pages opened before a release.
     const assetsDeployment = new BucketDeployment(this, "GhostcopywriteAssetsDeployment_" + env, {
       sources: [Source.asset("../dist")],

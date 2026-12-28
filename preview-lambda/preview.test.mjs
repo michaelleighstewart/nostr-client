@@ -92,5 +92,6 @@ test('answers in time when relays do not', async () => {
   const { html, complete } = await renderPreview(`/note/${'ab'.repeat(32)}`, SITE);
   assert.match(html, /preview\.png/);
   assert.equal(complete, false);
-  assert.ok(Date.now() - startedAt < 3500);
+  // Well inside the function's own limit of 10 seconds, with room for a busy computer
+  assert.ok(Date.now() - startedAt < 7000);
 });

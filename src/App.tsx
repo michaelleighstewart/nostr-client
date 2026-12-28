@@ -36,6 +36,7 @@ import PageErrors from './components/PageErrors';
 import FeedPlaceholders from './components/FeedPlaceholders';
 import { getFeed } from './utils/feed';
 import { validatePrivateKey } from './utils/helperFunctions';
+import { isAnalyticsRunning, startAnalytics } from './utils/analytics';
 import { HelmetProvider } from 'react-helmet-async';
 import DefaultHelmet from './components/DefaultHelmet';
 
@@ -49,6 +50,19 @@ function ScrollToTop() {
     if (pathname !== '/') window.scrollTo(0, 0);
   }, [pathname]);
   return null;
+}
+
+function Analytics() {
+  const { pathname } = useLocation();
+  useEffect(() => startAnalytics(pathname), [pathname]);
+  return null;
+}
+
+/** Once a script has loaded, only a fresh page is rid of it. */
+function WithoutAnalytics({ children }: PropsWithChildren) {
+  const [reloading] = useState(isAnalyticsRunning);
+  useEffect(() => { if (reloading) window.location.reload(); }, [reloading]);
+  return reloading ? <Loading vCentered={false} /> : <>{children}</>;
 }
 
 /** Most extensions are there within this many milliseconds */
@@ -191,7 +205,7 @@ function App() {
               <Route path="notifications" element={requireLogin(<Notifications keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="social-graph" element={requireLogin(<><PageTitle title="Graph" /><SocialGraph keyValue={key} pool={pool} nostrExists={nostrExists} /></>)} />
               <Route path="messages" element={requireLogin(<Messages keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
-              <Route path="generate-key" element={<GenerateKey isLoggedIn={isLoggedIn} connectExtension={hasExtension ? connectExtension : undefined} setKeyValue={handleSetKey} keyValue={key} pool={pool} nostrExists={nostrExists} />} />
+              <Route path="generate-key" element={<WithoutAnalytics><GenerateKey isLoggedIn={isLoggedIn} connectExtension={hasExtension ? connectExtension : undefined} setKeyValue={handleSetKey} keyValue={key} pool={pool} nostrExists={nostrExists} /></WithoutAnalytics>} />
               <Route path="people-to-follow" element={requireLogin(<PeopleToFollow keyValue={key} pool={pool} nostrExists={nostrExists} />)} />
               <Route path="profile/:npub/followers" element={<Followers keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="profile/:npub/following" element={<Following keyValue={key} pool={pool} nostrExists={nostrExists} />} />
@@ -225,6 +239,7 @@ function App() {
       <div className="min-h-screen">
         <Router>
           <ScrollToTop />
+          <Analytics />
           {renderContent()}
         </Router>
         <ToastContainer 

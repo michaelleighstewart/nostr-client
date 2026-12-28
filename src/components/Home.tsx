@@ -72,6 +72,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
         <meta property="og:type" content="website" />
         <meta name="twitter:card" content="summary_large_image" />
       </Helmet>
+      <h1 className="sr-only">{isLoggedIn ? 'Your feed' : 'Popular on Nostr'}</h1>
 
       {isLoggedIn ? (
         <>
@@ -106,6 +107,7 @@ export default function Home({ keyValue, pool, nostrExists }: HomeProps) {
               {algo ? algo.name || 'Algorithm' : 'Following'}
             </button>
           ))}
+          <Link to="/firehose" className="tab hover:text-white">Firehose</Link>
           <Link to="/byo-algorithm" state={{ edit: algorithm?.algoId }} className="tab flex items-center gap-1.5">
             <AdjustmentsHorizontalIcon className="h-4 w-4" /> {algorithms.length > 0 ? 'Edit' : 'Build your own feed'}
           </Link>

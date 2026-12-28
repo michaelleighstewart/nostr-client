@@ -26,6 +26,9 @@ const LIKED_GAP = 4;
 const RETRY_DELAY = 5000;
 /** Coming back to the feed after this long starts from the newest notes */
 const RESTART_AFTER = 30 * 60 * 1000;
+/** Notes from last time show at once if they're this recent. Older ones only fill in if the new ones are slow. */
+const CACHE_FRESH = 5 * 60 * 1000;
+const CACHE_HOLD = 3000;
 const FOLLOWING_CACHE_KEY = 'feed_following';
 
 export interface Viewer {
@@ -102,6 +105,7 @@ export class Feed {
   private started = false;
   private closedAt = 0;
   private polledAt = 0;
+  private cacheTimer: ReturnType<typeof setTimeout> | undefined;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Best first. Not all of them have a place yet. */
@@ -145,7 +149,7 @@ export class Feed {
       const expected = tuned && tuned.algoId === algorithm?.algoId ? tuned : algorithm;
       const edited = algorithm && saved?.updatedAt !== expected?.updatedAt;
       if (edited) this.select(saved);
-      else if (status === 'failed' || Date.now() - this.closedAt > RESTART_AFTER) this.load(algorithm);
+      else if (status === 'failed' || Date.now() - this.closedAt > RESTART_AFTER) this.load(algorithm, false, true);
       else this.poll();
       // Following someone should bring in their notes
       if (this.state.pubkey) this.getFollowing(this.state.pubkey);
@@ -191,13 +195,17 @@ export class Feed {
 
   private cacheKey = (algorithm: AlgorithmSettings | null) => `${this.state.pubkey ?? 'guest'}_${algorithm?.algoId ?? 'following'}`;
 
-  /** Omit the algorithm to use the user's first one. */
-  private async load(chosen?: AlgorithmSettings | null, keepSource = false) {
+  /**
+   * Omit the algorithm to use the user's first one. New notes that belong above what's on screen wait
+   * to be asked for, unless `reveal` is set, so the page doesn't move under someone who has started reading.
+   */
+  private async load(chosen?: AlgorithmSettings | null, keepSource = false, reveal = false) {
     const { pool, isLoggedIn, nostrExists, keyValue } = this.viewer;
     const loadId = ++this.loadId;
     const isCurrent = () => loadId === this.loadId;
     clearTimeout(this.retryTimer);
     clearTimeout(this.pollTimer);
+    clearTimeout(this.cacheTimer);
     this.loader = null;
     this.upcoming = null;
     if (!keepSource) this.isWidened = false;
@@ -223,9 +231,19 @@ export class Feed {
 
       if (this.state.notes.length === 0 && !ranked) {
         const cached = getCachedNotes(this.cacheKey(algorithm));
+        const showCached = () => {
+          const { source, state: { notes } } = this;
+          if (!isCurrent() || notes.length > 0) return;
+          const included = source && new Set([...source.authors, pubkey]);
+          const kept = included ? cached.filter(note => included.has(note.pubkey)) : cached;
+          this.set({ notes: kept });
+          this.loadProfiles(kept);
+        };
         if (cached.length > 0) {
-          this.set({ notes: cached });
           this.loadProfiles(cached);
+          const isFresh = cached[0].created_at * 1000 > Date.now() - CACHE_FRESH;
+          if (isFresh) showCached();
+          else this.cacheTimer = setTimeout(showCached, CACHE_HOLD);
         }
       }
 
@@ -269,12 +287,12 @@ export class Feed {
         events => { this.prepare(events).then(notes => { 
           if (!isCurrent()) return;
           this.add(notes);
-          this.revealAtTop();
         }); });
       const hadNotes = this.state.notes.length > 0;
       await this.showNextPage(isCurrent);
       if (!isCurrent()) return;
-      if (hadNotes && (this.view?.atTop() ?? true)) this.reveal();
+      clearTimeout(this.cacheTimer);
+      if (reveal && hadNotes && (this.view?.atTop() ?? true)) this.reveal();
       this.set({ status: 'ready' });
       this.schedulePoll();
       this.loadLiked();
@@ -592,7 +610,7 @@ export class Feed {
     if (loadId !== this.loadId) return;
     if (answers.some(({ events }) => events.length >= POLL_LIMIT)) {
       // Too much has happened to have caught all of it, so page through from now instead
-      this.load(this.state.algorithm, true);
+      this.load(this.state.algorithm, true, true);
       return;
     }
     if (answers.some(({ answered }) => answered)) this.polledAt = askedAt;
