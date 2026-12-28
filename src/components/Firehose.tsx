@@ -59,7 +59,7 @@ export default function Firehose({ pool }: { pool: SimplePool }) {
       <FeedTabs />
       <div className="flex items-center gap-3 mb-4">
         <p className="text-sm text-gray-400 flex-1 min-w-0">
-          {connected === 0 ? 'Connecting…' : 'Everything being posted right now, by anyone. Obvious spam is left out.'}
+          {connected === 0 ? 'Connecting…' : 'Everything being posted right now, by anyone. Spam and bots are mostly left out.'}
         </p>
         <button type="button" onClick={() => setStopped(!stopped)} className="btn-secondary text-sm flex items-center gap-1.5">
           {stopped ? <PlayIcon className="h-4 w-4" /> : <PauseIcon className="h-4 w-4" />}
