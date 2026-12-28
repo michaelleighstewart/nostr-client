@@ -35,6 +35,8 @@ export interface Metadata {
   picture?: string;
   nip05?: string;
   lud16?: string;
+  /** The account says it's automated */
+  bot?: boolean;
 }
 
 export interface Reaction {

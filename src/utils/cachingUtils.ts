@@ -50,6 +50,7 @@ export function normalizeMetadata(raw: any): Metadata {
     picture: text(raw.picture),
     nip05: text(raw.nip05),
     lud16: text(raw.lud16),
+    ...((raw.bot === true || raw.bot === 'true') && { bot: true }),
   };
 }
 
