@@ -2,9 +2,7 @@ import { MagnifyingGlassIcon } from '@heroicons/react/24/outline';
 import { SimplePool } from 'nostr-tools';
 import { FormEvent, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { normalizeMetadata } from '../utils/cachingUtils';
-import { Metadata } from '../utils/interfaces';
-import { toPubkey } from '../utils/relayPool';
+import { People, findPeople } from '../utils/peopleSearch';
 import { POPULAR_TOPICS, topicPath } from '../utils/topics';
 import { useFollows } from '../utils/useFollows';
 import PeopleList from './PeopleList';
@@ -16,32 +14,13 @@ interface SearchProps {
   keyValue: string;
 }
 
-/** Relays here can't search by name, so that goes through a service that can. */
-async function findPeople(query: string): Promise<Map<string, Metadata | undefined>> {
-  const pubkey = toPubkey(query.replace(/^nostr:/, ''));
-  if (pubkey) return new Map([[pubkey, undefined]]);
-  const response = await fetch(`https://api.nostr.wine/search?query=${encodeURIComponent(query)}&kind=0`);
-  if (!response.ok) throw new Error(`Search failed with ${response.status}`);
-  const { data } = await response.json();
-  const people = data.map(({ pubkey, content }: { pubkey: string; content: string }): [string, Metadata | undefined] => {
-    try {
-      return [pubkey, normalizeMetadata(JSON.parse(content))];
-    } catch {
-      return [pubkey, undefined];
-    }
-  });
-  // Popular names have many abandoned accounts, which rarely have a picture
-  const hasPicture = (person: [string, Metadata | undefined]) => Number(!!person[1]?.picture);
-  return new Map(people.sort((a: [string, Metadata | undefined], b: [string, Metadata | undefined]) => hasPicture(b) - hasPicture(a)));
-}
-
 export default function Search({ pool, nostrExists, keyValue }: SearchProps) {
   // Kept in the address so that going back from a profile shows the results again
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const query = params.get('q') ?? '';
   const [text, setText] = useState(query);
-  const [results, setResults] = useState<Map<string, Metadata | undefined> | null>(null);
+  const [results, setResults] = useState<People | null>(null);
   const [failed, setFailed] = useState(false);
   const follows = useFollows(pool, nostrExists, keyValue);
 

@@ -1,14 +1,14 @@
 import { Avatar } from './ui';
 import { fetchLatest, toPubkey, useRelaysReady } from '../utils/relayPool';
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect } from "react";
 import { SimplePool } from "nostr-tools";
 import { Link, useParams, useNavigate } from "react-router-dom";
-import { ExtendedEvent, Metadata } from "../utils/interfaces";
+import { Metadata } from "../utils/interfaces";
 import { nip19 } from "nostr-tools";
 import Loading from "./Loading";
 import NoteCard from "./NoteCard";
 import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon, PencilSquareIcon, ClipboardDocumentIcon, SpeakerWaveIcon, SpeakerXMarkIcon } from '@heroicons/react/24/outline';
-import { fetchData } from "../utils/noteUtils";
+import { usePersonNotes } from "../utils/personNotes";
 import NewMessageDialog from "./NewMessageDialog";
 import { Helmet } from 'react-helmet-async';
 import { countFollowers, getFollowedPubkeys, getUserPublicKey } from "../utils/profileUtils";
@@ -39,30 +39,18 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     const [unreachable, setUnreachable] = useState<string[]>([]);
     const [connectingSlowly, setConnectingSlowly] = useState(false);
     const [attempt, setAttempt] = useState(0);
-    const [streamedEvents, setStreamedEvents] = useState<ExtendedEvent[]>([]);
     const [pubkey, setPubkey] = useState<string>('');
     const [isFollowing, setIsFollowing] = useState(false);
     const [followingList, setFollowingList] = useState<string[]>([]);
     const [loadingProfile, setLoadingProfile] = useState(true);
-    const [loadingPosts, setLoadingPosts] = useState(true);
-    const [deletedNoteIds, setDeletedNoteIds] = useState<Set<string>>(new Set());
-    const [_userPublicKey, setUserPublicKey] = useState<string | null>(null);
-    const [_initialLoadComplete, setInitialLoadComplete] = useState(false);
-    const [_loading, setLoading] = useState(true);
-    const [loadingMore, setLoadingMore] = useState(false);
-    const [_error, setError] = useState<string | null>(null);
-    const [_lastFetchedTimestamp, setLastFetchedTimestamp] = useState<number>(Math.floor(Date.now() / 1000));
-    const [repostEvents, _setRepostEvents] = useState<ExtendedEvent[]>([]);
-    const [replyEvents, _setReplyEvents] = useState<ExtendedEvent[]>([]);
     const [isLoggedIn, _setIsLoggedIn] = useState<boolean | null>(nostrExists || !!keyValue);
     const [isMessageDialogOpen, setIsMessageDialogOpen] = useState(false);
     const [selectedImage, setSelectedImage] = useState<string | null>(null);
     const [npubFromUrl, setNpubFromUrl] = useState<string | undefined>(undefined);
     const [followingCount, setFollowingCount] = useState<number | string>('…');
     const [followersCount, setFollowersCount] = useState<string>('…');
-    const poolRef = useRef(pool);
-    const keyValueRef = useRef(keyValue);
     const isPoolReady = useRelaysReady(pool);
+    const { notes, loading: loadingPosts, loadingMore, hasMore, failed: notesFailed, loadMore } = usePersonNotes(isPoolReady ? pool : null, pubkey, attempt);
 
     const muted = useMutes();
     const [changingMute, setChangingMute] = useState(false);
@@ -70,31 +58,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
     const { npub } = useParams<{ npub: string }>();
     const navigate = useNavigate();
 
-    const defaultAlgorithm = {
-        byoDegrees: 1,
-        byoPosts: true,
-        byoReposts: true,
-        byoReplies: true
-    };
-
-    const handleEventReceived = useCallback(async (event: ExtendedEvent) => {
-        setStreamedEvents(prev => {
-            if (prev.some(e => e.id === event.id)) {
-                return prev;
-            }
-            const newEvents = [...prev, event].sort((a, b) => b.created_at - a.created_at);
-            return newEvents;
-        });
-        if (pool) {
-            const repliesToFetch = [];
-            if (event.repliedEvent) repliesToFetch.push(event.repliedEvent);
-            if (event.rootEvent) repliesToFetch.push(event.rootEvent);
-        }
-    }, []);
-
     useEffect(() => {
-        setStreamedEvents([]);
-        setLoadingPosts(true);
         setEditing(false);
       }, [npub]);
 
@@ -111,12 +75,9 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
 
     useEffect(() => {
         if (!isPoolReady) return;
-        poolRef.current = pool;
-        keyValueRef.current = keyValue;
         let cancelled = false;
         const fetchProfileData = async () => {
             setLoadingProfile(true);
-            setLoadingPosts(true);
             setProfileData(null);
             setPubkey('');
             setUnreachable([]);
@@ -134,7 +95,6 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             setOwnPubkey(currentUserPubkey);
             if (!fetchedPubkey) {
                 setLoadingProfile(false);
-                setLoadingPosts(false);
                 return;
             }
             setPubkey(fetchedPubkey);
@@ -170,28 +130,6 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
 
             const showFollowers = (count: string) => { if (!cancelled) setFollowersCount(count); };
             countFollowers(pool, fetchedPubkey, showFollowers).then(showFollowers);
-
-            const filter = { kinds: [1, 5, 6], authors: [fetchedPubkey], limit: 5 };
-            let newEvents = await fetchData(pool, 0, false, 0, isLoggedIn ?? false, nostrExists ?? false, keyValue ?? "",
-                setLoading, setLoadingMore, setError, setStreamedEvents, [], repostEvents, replyEvents, setLastFetchedTimestamp, 
-                setDeletedNoteIds, setUserPublicKey, setInitialLoadComplete, filter, handleEventReceived, defaultAlgorithm, false);
-            if (cancelled) return;
-            setLoadingPosts(false);
-            setStreamedEvents(prevEvents => {
-                const combinedEvents = prevEvents.concat(newEvents || []);
-                return combinedEvents
-                  .filter((event, index, self) => 
-                    index === self.findIndex((e) => e.id === event.id)
-                  )
-                  .sort((a, b) => b.created_at - a.created_at);
-              });
-              if (pool) {
-                for (const event of newEvents || []) {
-                    const repliesToFetch = [];
-                    if (event.repliedEvent) repliesToFetch.push(event.repliedEvent);
-                    if (event.rootEvent) repliesToFetch.push(event.rootEvent);
-                }
-            }
         };
 
         fetchProfileData();
@@ -222,33 +160,6 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
         await setMuted({ pool, nostrExists, keyValue }, pubkey, profileData?.name || 'them', !muted.has(pubkey));
         setChangingMute(false);
     };
-
-    const handleLoadMore = async () => {
-        if (!pool) return;
-        setLoadingMore(true);
-        const oldestTimestamp = Math.min(...streamedEvents.map(e => e.created_at));
-        const filter = { kinds: [1, 5, 6], authors: [pubkey], limit: 10, until: oldestTimestamp - 1 };
-        
-        const fetchedEvents = await fetchData(pool, 0, true, oldestTimestamp - 1, isLoggedIn ?? false, nostrExists ?? false, keyValue ?? "",
-            setLoading, setLoadingMore, setError, setStreamedEvents, streamedEvents, repostEvents, replyEvents, setLastFetchedTimestamp, 
-            setDeletedNoteIds, setUserPublicKey, setInitialLoadComplete, filter, handleEventReceived, defaultAlgorithm);
-        
-        if (fetchedEvents && Array.isArray(fetchedEvents) && fetchedEvents.length > 0) {
-            setStreamedEvents(prevEvents => {
-                const newEvents = [...prevEvents, ...fetchedEvents];
-                return newEvents.sort((a, b) => b.created_at - a.created_at);
-            });
-            const newLastFetchedTimestamp = Math.min(...fetchedEvents.map(event => event.created_at));
-            setLastFetchedTimestamp(newLastFetchedTimestamp);
-        }
-        
-        setLoadingMore(false);
-    };
-    const sortedPosts = [...streamedEvents].sort((a, b) => {
-        const dateA = a.repostedEvent ? a.repostedEvent.created_at : a.created_at;
-        const dateB = b.repostedEvent ? b.repostedEvent.created_at : b.created_at;
-        return dateB - dateA;
-    });
 
     const isOwnProfile = !!pubkey && pubkey === ownPubkey;
     const profileNpub = pubkey ? nip19.npubEncode(pubkey) : '';
@@ -468,7 +379,7 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             ) : (
                 <div>
                     <h2 className="text-lg font-semibold text-white mb-4">Recent Notes</h2>
-                    {sortedPosts.length === 0 ? (
+                    {notes.length === 0 ? (
                         <div className="card p-8 text-center">
                             {isOwnProfile && unreachable.length === 0 ? (
                                 <>
@@ -476,15 +387,12 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                                     <Link to="/" className="btn-secondary text-sm">Write your first note</Link>
                                 </>
                             ) : (
-                                <p className="text-sm text-gray-500">No notes found.</p>
+                                <p className="text-sm text-gray-500">{notesFailed ? "Couldn't reach any relays to load their notes." : 'No notes found.'}</p>
                             )}
                         </div>
                     ) : (
                         <div className="space-y-3">
-                            {streamedEvents
-                                .filter(post => !deletedNoteIds.has(post.id))
-                                .sort((a, b) => b.created_at - a.created_at)
-                                .map((post) => (
+                            {notes.map((post) => (
                                     <NoteCard
                                         key={post.id}
                                         referencedNoteInput={null}
@@ -511,9 +419,9 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                                         onUserClick={handleUserClick}
                                     />
                                 ))}
-                            {!loadingMore && (
+                            {hasMore && !loadingMore && (
                                 <div className="mt-6 text-center">
-                                    <button onClick={handleLoadMore} className="btn-secondary">
+                                    <button onClick={loadMore} className="btn-secondary">
                                         Load more
                                     </button>
                                 </div>

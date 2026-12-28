@@ -1,5 +1,6 @@
 import {Stack, StackProps, RemovalPolicy} from 'aws-cdk-lib';
 import {CodeBuildStep, CodePipeline, CodePipelineSource, ManualApprovalStep} from "aws-cdk-lib/pipelines";
+import {BuildSpec} from 'aws-cdk-lib/aws-codebuild';
 import { Construct } from 'constructs';
 import { NostrClientPipelineStage } from './nostr-client-pipeline-stage';
 import { NostrClientPipelineProd } from './nostr-client-pipeline-prod';
@@ -25,15 +26,19 @@ export class NostrClientPipelineStack extends Stack {
                 buildEnvironment: {
                     privileged: true
                 },
+                partialBuildSpec: BuildSpec.fromObject({
+                    phases: { install: { 'runtime-versions': { nodejs: '20' } } }
+                }),
                 installCommands: [
                     'npm install -g aws-cdk',
                     'npm install -g aws-cdk-lib'
                 ],
                 commands: [
-                    "npm i",
+                    "npm ci",
+                    "npm test",
                     "npm run build",
                     "cd infrastructure",
-                    "npm i",
+                    "npm ci",
                     "cdk synth",
                 ],
                 primaryOutputDirectory: 'infrastructure/cdk.out'

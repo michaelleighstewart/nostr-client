@@ -12,6 +12,8 @@ module.exports = {
     theme: {
       extend: {
         colors: {
+          // Tailwind's own is too faint to read on these backgrounds
+          gray: { 500: '#949cab' },
           'bg-primary': 'var(--color-bg-primary)',
           'bg-secondary': 'var(--color-bg-secondary)',
           'bg-card': 'var(--color-bg-card)',
