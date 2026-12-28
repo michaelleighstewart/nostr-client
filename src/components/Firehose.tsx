@@ -6,6 +6,7 @@ import { useMutes } from '../utils/mutes';
 import FeedPlaceholders from './FeedPlaceholders';
 import FeedTabs from './FeedTabs';
 import NoteRow from './NoteRow';
+import ShareButton from './ShareButton';
 import { PageTitle } from './ui';
 
 /** Further down than this, new notes wait so they don't move what's being read */
@@ -64,6 +65,7 @@ export default function Firehose({ pool }: { pool: SimplePool }) {
           {stopped ? <PlayIcon className="h-4 w-4" /> : <PauseIcon className="h-4 w-4" />}
           {stopped ? 'Resume' : 'Pause'}
         </button>
+        <ShareButton path="/firehose" title="The Nostr firehose" />
       </div>
 
       {paused && waiting > 0 && (

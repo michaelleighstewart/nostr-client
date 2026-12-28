@@ -12,6 +12,7 @@ import { NoteAction, addZap, getPeople, respond, undo, useNoteStats, useViewer }
 import { Direction } from '../utils/tuning';
 import ProfilesModal from './ProfilesModal';
 import ReportDialog from './ReportDialog';
+import ShareButton from './ShareButton';
 import TuneDialog from './TuneDialog';
 import { Dialog } from './ui';
 
@@ -126,6 +127,7 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
         onClick={zap}
         onShowPeople={() => setList('zaps')}
       />
+      <ShareButton path={`/note/${id}`} title={`Note by ${user.name}`} />
       <MoreMenu>
         {note && viewer && viewer !== user.pubkey && (
           <>
