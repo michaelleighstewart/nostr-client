@@ -23,6 +23,9 @@ import { showCustomToast } from "./CustomToast";
 import { useCallback, useLayoutEffect } from "react";
 import { setMuted, useMutes } from "../utils/mutes";
 import { handleFollowUnfollow } from "../utils/followUtils";
+import { fetchFromOwnRelays } from "../utils/relayLists";
+import { validatePrivateKey } from "../utils/helperFunctions";
+import RelayListPrompt from "./RelayListPrompt";
 
 interface ProfileProps {
     keyValue: string;
@@ -127,7 +130,8 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                     setIsFollowing(follows.includes(fetchedPubkey));
                 });
             }
-            fetchLatest(pool, { kinds: [3], authors: [fetchedPubkey] }).then(contacts => {
+            const listFilter = { kinds: [3], authors: [fetchedPubkey] };
+            fetchLatest(pool, listFilter).then(async contacts => contacts ?? await fetchFromOwnRelays(pool, fetchedPubkey, listFilter)).then(contacts => {
                 if (!cancelled) setFollowingCount(getFollowedPubkeys(contacts).length);
             });
 
@@ -367,7 +371,11 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                 <div className="card p-8 mb-6 text-center">{renderMissingProfile()}</div>
             )}
 
-            {!pubkey || unreachable.length === RELAYS.length ? null : loadingPosts ? (
+            {isOwnProfile && profileData && !editing && (nostrExists || validatePrivateKey(keyValue)) && (
+                <RelayListPrompt account={{ pool, nostrExists, keyValue }} pubkey={pubkey} />
+            )}
+
+            {!pubkey || (unreachable.length === RELAYS.length && !profileData) ? null : loadingPosts ? (
                 <div className="space-y-3">
                     {[1, 2, 3].map(i => (
                         <div key={i} className="card p-4 animate-pulse">

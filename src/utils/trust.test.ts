@@ -1,7 +1,7 @@
 import { SimplePool, finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-const relays = vi.hoisted(() => ({ connected: 4, latest: null as unknown, published: [] as { tags: string[][] }[] }));
+const relays = vi.hoisted(() => ({ connected: 4, latest: null as unknown, elsewhere: null as unknown, published: [] as { tags: string[][] }[] }));
 vi.mock('../components/CustomToast', () => ({ showCustomToast: vi.fn() }));
 vi.mock('./relayPool', async original => ({
   ...await original<typeof import('./relayPool')>(),
@@ -9,6 +9,7 @@ vi.mock('./relayPool', async original => ({
   fetchLatest: async () => relays.latest,
   publishEvent: async (_pool: unknown, event: { tags: string[][] }) => { relays.published.push(event); }
 }));
+vi.mock('./relayLists', () => ({ fetchFromOwnRelays: async () => relays.elsewhere }));
 
 import { startAnalytics, isAnalyticsRunning } from './analytics';
 import { handleFollowUnfollow, markAccountCreated } from './followUtils';
@@ -33,7 +34,7 @@ describe('following', () => {
   const follow = (known: string[] = []) => handleFollowUnfollow({} as SimplePool, false, nip19.nsecEncode(key), person, false, known);
   beforeEach(() => {
     localStorage.clear();
-    Object.assign(relays, { connected: 4, latest: null, published: [] });
+    Object.assign(relays, { connected: 4, latest: null, elsewhere: null, published: [] });
   });
   test('keeps everyone already on the list', async () => {
     relays.latest = sign(3, 'extras', [['p', 'b'.repeat(64), 'wss://hint'], ['t', 'kept']], key);
@@ -46,6 +47,11 @@ describe('following', () => {
     relays.connected = 4;
     expect(await follow(['b'.repeat(64)])).toBe(false);
     expect(relays.published).toEqual([]);
+  });
+  test("starts from the list on someone's own relays", async () => {
+    relays.elsewhere = sign(3, '', [['p', 'b'.repeat(64)]], key);
+    expect(await follow()).toBe(true);
+    expect(relays.published[0].tags).toEqual([['p', 'b'.repeat(64)], ['p', person]]);
   });
   test('works for a new account while relays are down', async () => {
     relays.connected = 2;

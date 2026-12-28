@@ -2,6 +2,7 @@ import { SimplePool } from "nostr-tools";
 import { readJson, safeSetItem } from "./cachingUtils";
 import { RELAYS } from "./constants";
 import { getUserPublicKey } from "./profileUtils";
+import { fetchFromOwnRelays } from "./relayLists";
 import { countConnectedRelays, fetchLatest, publishEvent, signEvent, toPubkey } from "./relayPool";
 import { showCustomToast } from "../components/CustomToast";
 
@@ -37,8 +38,11 @@ export class ListUnavailableError extends Error {}
  */
 async function loadPeopleList(pool: SimplePool, kind: number, pubkey: string, backupKey: string, isKnownToExist: boolean): Promise<PeopleList> {
   const connected = await countConnectedRelays(pool);
-  const remote = await fetchLatest(pool, { kinds: [kind], authors: [pubkey] });
+  const filter = { kinds: [kind], authors: [pubkey] };
   const backup = readJson<PeopleList | null>(backupKey, null);
+  const remote = await fetchLatest(pool, filter)
+    // Accounts made here, or that changed this list here, have it on our relays
+    ?? (backup || isNewAccount(pubkey) ? null : await fetchFromOwnRelays(pool, pubkey, filter, true));
 
   if (remote && (!backup || remote.created_at >= backup.created_at)) return remote;
   if (backup) return backup;

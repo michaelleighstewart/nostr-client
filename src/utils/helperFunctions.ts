@@ -4,7 +4,8 @@ import { RELAYS } from "../utils/constants";
 import { Event, SimplePool } from "nostr-tools";
 import { API_URLS } from "./apiConstants";
 import { removeHiddenDetails } from "./mediaPrivacy";
-import { fetchLatest, publishEvent, signEvent } from "./relayPool";
+import { publishPublicly } from "./relayLists";
+import { fetchLatest, signEvent } from "./relayPool";
 import { ExtendedEvent, User } from "./interfaces";
 
 export function insertEventIntoDescendingList<T extends ExtendedEvent>(
@@ -69,7 +70,7 @@ export async function reactToPost(user: User, id: string, pool: SimplePool | nul
         ['p', user.pubkey],
       ],
     }, nostrExists, keyValue);
-    await publishEvent(pool, signedEvent);
+    await publishPublicly(pool, signedEvent);
     return signedEvent;
   } catch (error) {
     console.error("Unable to react to note:", error);
@@ -80,7 +81,7 @@ export async function reactToPost(user: User, id: string, pool: SimplePool | nul
 //NIP-09: https://github.com/nostr-protocol/nips/blob/master/09.md
 export async function deleteEvents(ids: string[], kind: 1 | 6 | 7, pool: SimplePool | null, nostrExists: boolean | null, keyValue: string | null) {
   try {
-    await publishEvent(pool, await signEvent({
+    await publishPublicly(pool, await signEvent({
       kind: 5,
       created_at: Math.floor(Date.now() / 1000),
       content: '',
@@ -134,7 +135,7 @@ export async function repostMessage(
         ['p', originalEventPubkey]
       ],
     }, nostrExists, keyValue);
-    await publishEvent(pool, repost);
+    await publishPublicly(pool, repost);
     return repost;
   } catch (error) {
     console.error("Error reposting message: ", error);

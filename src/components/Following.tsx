@@ -1,6 +1,7 @@
 import { SimplePool } from 'nostr-tools';
 import FollowPage from './FollowPage';
 import { getFollowedPubkeys } from '../utils/profileUtils';
+import { fetchFromOwnRelays } from '../utils/relayLists';
 import { fetchLatest } from '../utils/relayPool';
 
 interface FollowingProps {
@@ -9,8 +10,10 @@ interface FollowingProps {
   nostrExists: boolean | null;
 }
 
-const loadFollowing = async (pool: SimplePool, pubkey: string) =>
-  getFollowedPubkeys(await fetchLatest(pool, { kinds: [3], authors: [pubkey] }));
+const loadFollowing = async (pool: SimplePool, pubkey: string) => {
+  const filter = { kinds: [3], authors: [pubkey] };
+  return getFollowedPubkeys(await fetchLatest(pool, filter) ?? await fetchFromOwnRelays(pool, pubkey, filter));
+};
 
 export default function Following(props: FollowingProps) {
   return (
