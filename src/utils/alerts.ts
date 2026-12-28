@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { getParentId } from './algoUtils';
 import { safeSetItem } from './cachingUtils';
 import { isMuted } from './mutes';
-import { getZapRequest } from './noteStats';
+import { getZapRequest } from './zapTrust';
 import { isMachineData } from './noteUtils';
 import { queryFast } from './relayPool';
 

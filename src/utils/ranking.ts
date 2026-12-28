@@ -1,4 +1,4 @@
-import { invoiceMsats } from './lightning';
+import { NoteZap, believableZaps, readZap, sumSats } from './zapTrust';
 import { Event } from 'nostr-tools';
 import { isReply } from './algoUtils';
 import { AlgorithmSettings } from './algoStorage';
@@ -13,12 +13,12 @@ export interface Engagement {
   reposts: Set<string>;
   likes: Set<string>;
   zaps: Set<string>;
-  /** How much each person sent */
-  sats: Map<string, number>;
+  /** What each zap came to, which may be faked */
+  receipts: Map<string, NoteZap>;
 }
 
 export const noEngagement = (): Engagement =>
-  ({ replies: new Set(), reposts: new Set(), likes: new Set(), zaps: new Set(), sats: new Map() });
+  ({ replies: new Set(), reposts: new Set(), likes: new Set(), zaps: new Set(), receipts: new Map() });
 
 export interface RankedNote {
   event: Event;
@@ -124,29 +124,16 @@ export function pickCandidates(notes: Event[], algorithm: AlgorithmSettings, con
   return rankNotes(notes, guess, context).slice(0, limit).map(({ event }) => event);
 }
 
-/** The person behind a zap; the zap event itself is signed by their wallet provider. */
-function zapSender(event: Event): string | null {
-  try {
-    return JSON.parse(event.tags.find(tag => tag[0] === 'description')?.[1] ?? '').pubkey ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** What a zap was worth, from the amount written at the start of its Lightning invoice. */
-export const zapSats = (event: Event): number =>
-  Math.round(invoiceMsats(event.tags.find(tag => tag[0] === 'bolt11')?.[1] ?? '') / 1000);
-
-type Response = Exclude<keyof Engagement, 'sats'>;
+type Response = Exclude<keyof Engagement, 'receipts'>;
 
 export function tallyEngagement(events: Event[]): Map<string, Engagement> {
   const result = new Map<string, Engagement>();
-  const add = (id: string | undefined, type: Response, person: string | null, sats = 0) => {
-    if (!id || !person) return;
+  const add = (id: string | undefined, type: Response, person: string): Engagement | undefined => {
+    if (!id) return;
     let entry = result.get(id);
     if (!entry) result.set(id, entry = noEngagement());
     entry[type].add(person);
-    if (sats) entry.sats.set(person, (entry.sats.get(person) ?? 0) + sats);
+    return entry;
   };
   for (const event of events) {
     const ids = event.tags.filter(tag => tag[0] === 'e' && tag[3] !== 'mention').map(tag => tag[1]);
@@ -154,7 +141,10 @@ export function tallyEngagement(events: Event[]): Map<string, Engagement> {
     else if (event.kind === 6) add(ids[0], 'reposts', event.pubkey);
     // NIP-25: the last e tag is the note reacted to, and "-" is a dislike
     else if (event.kind === 7 && event.content !== '-') add(ids[ids.length - 1], 'likes', event.pubkey);
-    else if (event.kind === 9735) add(ids[0], 'zaps', zapSender(event), zapSats(event));
+    else if (event.kind === 9735) {
+      const read = readZap(event);
+      if (read) add(ids[0], 'zaps', read.zap.sender)?.receipts.set(read.key, read.zap);
+    }
   }
   return result;
 }
@@ -168,6 +158,8 @@ export interface RankingContext {
   mutedPeople: ReadonlySet<string>;
   /** Notes each person posted in the time window */
   postCounts: Map<string, number>;
+  /** Where someone's zaps go, for telling real ones from fakes */
+  getZapAddress: (pubkey: string) => string;
   now: number;
 }
 
@@ -190,7 +182,8 @@ export function rankNotes(notes: Event[], algorithm: AlgorithmSettings, context:
     const likes = people('likes');
     const zaps = people('zaps');
     const network = new Set([...replies, ...reposts, ...likes, ...zaps].filter(p => context.following.has(p)));
-    const sats = zaps.reduce((sum, person) => sum + (entry?.sats.get(person) ?? 0), 0);
+    const from = new Set(zaps);
+    const sats = zapAmounts ? sumSats(believableZaps([...entry?.receipts.values() ?? []].filter(zap => from.has(zap.sender)), context.getZapAddress(author))) : 0;
     const posted = context.postCounts.get(event.pubkey) ?? 1;
 
     // Logarithms, so the hundredth like matters far less than the first

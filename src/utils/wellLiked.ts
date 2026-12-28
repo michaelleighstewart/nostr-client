@@ -2,7 +2,7 @@ import { Event, SimplePool } from 'nostr-tools';
 import { isReply } from './algoUtils';
 import { readJson, safeSetItem } from './cachingUtils';
 import { isJunk } from './firehoseFilter';
-import { getZapRequest } from './noteStats';
+import { getZapRequest } from './zapTrust';
 import { LIKES_RELAYS, askSince } from './rankedFeed';
 import { tallyEngagement } from './ranking';
 import { queryFast, queryRelay } from './relayPool';

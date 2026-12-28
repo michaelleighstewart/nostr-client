@@ -1,10 +1,9 @@
-import { Event, Filter, SimplePool, verifyEvent } from 'nostr-tools';
+import { Event, Filter, SimplePool } from 'nostr-tools';
 import { RefObject, useCallback, useEffect, useSyncExternalStore } from 'react';
 import { getParentId } from './algoUtils';
 import { NOTE_STATS_CACHE_KEY, readJson, safeSetItem } from './cachingUtils';
 import { RELAYS } from './constants';
-import { invoiceMsats } from './lightning';
-import { checkSigner, isSignerConfirmed } from './zapTrust';
+import { NoteZap, believableZaps, checkSigner, readZap, sumSats, zapKey } from './zapTrust';
 
 /**
  * Replies, reposts, likes and zaps for every note on screen, in one place.
@@ -26,15 +25,6 @@ export interface NoteStats extends Counts {
   hasDoubtfulZaps: boolean;
   /** Relays had more than they would send, so large counts are a minimum */
   capped: boolean;
-}
-
-interface NoteZap {
-  sender: string;
-  sats: number;
-  message: string;
-  at: number;
-  /** The key of the wallet service that says it was paid */
-  signer: string;
 }
 
 interface Entry {
@@ -64,8 +54,6 @@ const RELAY_LIMIT = 500;
 const RELAY_TIMEOUT = 8000;
 const STALE_AFTER = 5 * 60 * 1000;
 const RETRY_DELAY = 15 * 1000;
-/** Faking less than this for a note isn't worth checking for */
-const DOUBTFUL_SATS = 1000;
 const MAX_REMEMBERED = 300;
 const REMEMBER_FOR = 24 * 60 * 60 * 1000;
 /** A little before notes scroll into view, so counts are usually there first */
@@ -123,15 +111,7 @@ function getEntry(id: string): Entry {
   return entry;
 }
 
-/** The zaps to believe: all of them, unless those from unknown services add up to something worth faking. */
-function believableZaps({ zaps, zapAddress }: Entry): NoteZap[] {
-  const all = [...zaps.values()];
-  const confirmed = all.filter(({ signer }) => isSignerConfirmed(zapAddress, signer));
-  const doubtful = sumSats(all) - sumSats(confirmed);
-  return doubtful >= DOUBTFUL_SATS ? confirmed : all;
-}
-
-const sumSats = (zaps: NoteZap[]) => zaps.reduce((sum, { sats }) => sum + sats, 0);
+const getBelievable = ({ zaps, zapAddress }: Entry) => believableZaps([...zaps.values()], zapAddress);
 
 function buildStats(entry: Entry): NoteStats {
   const own = viewer ? entry.reactions.get(viewer)?.content : undefined;
@@ -141,7 +121,7 @@ function buildStats(entry: Entry): NoteStats {
     repost: !!viewer && entry.reposts.has(viewer)
   };
   const dislikes = [...entry.reactions.values()].filter(({ content }) => content === '-').length;
-  const zaps = believableZaps(entry);
+  const zaps = getBelievable(entry);
   const total = (name: keyof Counts, live: number, action?: NoteAction) =>
     Math.max(live, entry.remembered?.[name] ?? 0) + (action && entry.pending.has(action) && !done[action] ? 1 : 0);
   return {
@@ -176,7 +156,7 @@ export function getPeople(id: string, type: 'likes' | 'dislikes' | 'reposts'): s
 /** Who zapped a note, how much in all, and the last thing they said, starting with the most generous. */
 export function getZappers(id: string): { person: string; sats: number; message: string }[] {
   const people = new Map<string, { person: string; sats: number; message: string }>();
-  for (const { sender, sats, message } of believableZaps(getEntry(id)).sort((a, b) => a.at - b.at)) {
+  for (const { sender, sats, message } of [...getBelievable(getEntry(id))].sort((a, b) => a.at - b.at)) {
     const current = people.get(sender);
     people.set(sender, { person: sender, sats: sats + (current?.sats ?? 0), message: message || current?.message || '' });
   }
@@ -219,9 +199,8 @@ export function countEvent(event: Event): void {
       if ((id = noteIds[noteIds.length - 1])) setReaction(id, event.pubkey, event.content, event.created_at, event.id);
       break;
     case 9735: {
-      const request = getZapRequest(event);
-      const bolt11 = event.tags.find(tag => tag[0] === 'bolt11')?.[1]?.toLowerCase() ?? '';
-      if (request && (id = noteIds[0])) recordZap(id, event.pubkey, bolt11, { sender: request.pubkey, sats: paidSats(request, bolt11), message: request.content, at: event.created_at });
+      const read = readZap(event);
+      if (read && (id = noteIds[0])) getEntry(id).zaps.set(read.key, read.zap);
       break;
     }
   }
@@ -238,26 +217,6 @@ function setReaction(id: string, person: string, content: string, at: number, ev
 function addRepost(id: string, person: string, eventId: string) {
   const { reposts } = getEntry(id);
   reposts.set(person, [...reposts.get(person) ?? [], eventId]);
-}
-
-const recordZap = (id: string, signer: string, bolt11: string, zap: Omit<NoteZap, 'signer'>) =>
-  getEntry(id).zaps.set(`${signer} ${bolt11}`, { ...zap, signer });
-
-/** What the invoice came to, or nothing if the sender signed for a different amount. */
-function paidSats(request: Event, bolt11: string): number {
-  const msats = invoiceMsats(bolt11);
-  const signedFor = request.tags.find(tag => tag[0] === 'amount')?.[1];
-  return signedFor && Number(signedFor) !== msats ? 0 : Math.floor(msats / 1000);
-}
-
-/** Wallet services sign zap receipts, but only the sender can sign the request inside. */
-export function getZapRequest(event: Event): Event | null {
-  try {
-    const request: Event = JSON.parse(event.tags.find(tag => tag[0] === 'description')?.[1] ?? '');
-    return request.kind === 9734 && verifyEvent(request) ? request : null;
-  } catch {
-    return null;
-  }
 }
 
 // ---- Telling the page
@@ -473,10 +432,11 @@ export async function undo(id: string, action: NoteAction, publish: (eventIds: s
 export function addZap(id: string, signer: string, bolt11: string, sats: number, message: string): void {
   if (!viewer) return;
   const { remembered, zaps } = getEntry(id);
-  if (remembered && !zaps.has(`${signer} ${bolt11}`)) {
+  const key = zapKey(signer, bolt11);
+  if (remembered && !zaps.has(key)) {
     remembered.sats = (remembered.sats ?? 0) + sats;
     if (![...zaps.values()].some(({ sender }) => sender === viewer)) remembered.zaps++;
   }
-  recordZap(id, signer, bolt11, { sender: viewer, sats, message, at: Math.floor(Date.now() / 1000) });
+  zaps.set(key, { sender: viewer, sats, message, at: Math.floor(Date.now() / 1000), signer });
   changed(id);
 }
