@@ -11,6 +11,8 @@ interface ProfilesModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
+  /** Something to show beside each person, and something they said */
+  details?: Map<string, { note: string; message: string }>;
 }
 
 interface ProfileData {
@@ -19,7 +21,7 @@ interface ProfileData {
   picture?: string;
 }
 
-const ProfilesModal: React.FC<ProfilesModalProps> = ({ npubs, pool, isOpen, onClose, title }) => {
+const ProfilesModal: React.FC<ProfilesModalProps> = ({ npubs, pool, isOpen, onClose, title, details }) => {
   const [profiles, setProfiles] = useState<ProfileData[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchedProfiles, setFetchedProfiles] = useState(false);
@@ -123,7 +125,11 @@ const ProfilesModal: React.FC<ProfilesModalProps> = ({ npubs, pool, isOpen, onCl
                       <UserCircleIcon className="w-full h-full text-gray-500" />
                     )}
                   </div>
-                  <span className="text-sm font-medium truncate">{profile.name}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium truncate">{profile.name}</span>
+                    {details?.get(profile.npub)?.message && <span className="block text-xs font-normal text-gray-400 line-clamp-2 break-words">{details.get(profile.npub)?.message}</span>}
+                  </span>
+                  {details?.get(profile.npub)?.note && <span className="text-xs font-semibold text-amber-400 tabular-nums flex-shrink-0">{details.get(profile.npub)?.note}</span>}
                 </Link>
               ))}
             </div>
