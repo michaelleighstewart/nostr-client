@@ -1,3 +1,4 @@
+import { invoiceMsats } from './lightning';
 import { Event } from 'nostr-tools';
 import { isReply } from './algoUtils';
 import { AlgorithmSettings } from './algoStorage';
@@ -132,14 +133,9 @@ function zapSender(event: Event): string | null {
   }
 }
 
-const BTC_IN_SATS = 1e8;
-const UNITS: Record<string, number> = { m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12 };
-
 /** What a zap was worth, from the amount written at the start of its Lightning invoice. */
-export function zapSats(event: Event): number {
-  const [, amount, unit] = event.tags.find(tag => tag[0] === 'bolt11')?.[1]?.toLowerCase().match(/^lnbc(\d+)([munp]?)1/) ?? [];
-  return amount ? Math.round(Number(amount) * (unit ? UNITS[unit] : 1) * BTC_IN_SATS) : 0;
-}
+export const zapSats = (event: Event): number =>
+  Math.round(invoiceMsats(event.tags.find(tag => tag[0] === 'bolt11')?.[1] ?? '') / 1000);
 
 type Response = Exclude<keyof Engagement, 'sats'>;
 

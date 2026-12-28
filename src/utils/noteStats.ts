@@ -18,6 +18,7 @@ export interface NoteStats extends Counts {
   liked: boolean;
   disliked: boolean;
   reposted: boolean;
+  zapped: boolean;
   /** Relays had more than they would send, so large counts are a minimum */
   capped: boolean;
 }
@@ -122,6 +123,7 @@ function buildStats(entry: Entry): NoteStats {
     liked: done.like || entry.pending.has('like'),
     disliked: done.dislike || entry.pending.has('dislike'),
     reposted: done.repost || entry.pending.has('repost'),
+    zapped: !!viewer && entry.zaps.has(viewer),
     capped: entry.capped
   };
 }

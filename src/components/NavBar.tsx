@@ -11,6 +11,7 @@ import { validatePrivateKey } from '../utils/helperFunctions';
 import { Metadata } from '../utils/interfaces';
 import { loadMetadata } from '../utils/metadataLoader';
 import { useViewer } from '../utils/noteStats';
+import { forgetWallet } from '../utils/wallet';
 import { Avatar, Dialog } from './ui';
 
 interface NavBarProps {
@@ -51,6 +52,7 @@ export default function NavBar({ keyValue, setKey, pool, isLoggedIn }: NavBarPro
 
   const signOut = () => {
     localStorage.removeItem('privateKey');
+    if (viewer) forgetWallet(viewer);
     setConfirming(false);
     setKey('');
   };
@@ -68,7 +70,7 @@ export default function NavBar({ keyValue, setKey, pool, isLoggedIn }: NavBarPro
     { path: '/people-to-follow', icon: UserGroupIcon, label: 'Discover' },
     { path: '/byo-algorithm', icon: AdjustmentsHorizontalIcon, label: 'Algorithms' },
     { path: '/social-graph', icon: ShareIcon, label: 'Graph' },
-    { path: '/generate-key', icon: KeyIcon, label: 'Keys' }
+    { path: '/generate-key', icon: KeyIcon, label: 'Keys & wallet' }
   ] : [];
 
   const badge = <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 bg-violet-500 rounded-full ring-2 ring-[var(--color-bg-primary)]"><span className="sr-only">New</span></span>;

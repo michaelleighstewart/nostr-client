@@ -9,6 +9,7 @@ import { publishEvent, signEvent } from '../utils/relayPool';
 import { showCustomToast } from './CustomToast';
 import ConnectExtension from './ConnectExtension';
 import { Avatar, PageHeader } from './ui';
+import WalletSettings from './WalletSettings';
 
 interface GenerateKeyProps {
   setKeyValue: (value: string) => void;
@@ -149,7 +150,7 @@ function Keys({ keyValue }: { keyValue: string }) {
 
   return (
     <>
-      <PageHeader title={isNew ? 'Welcome to Nostr!' : 'Your keys'} />
+      <PageHeader title={isNew ? 'Welcome to Nostr!' : 'Your keys and wallet'} />
       {isNew && (
         <div className="card flex items-center gap-4 p-4 mb-4 !border-violet-500">
           <img src="/ostrich.png" alt="" className="h-16 w-16 object-contain flex-shrink-0" />
@@ -169,6 +170,7 @@ function Keys({ keyValue }: { keyValue: string }) {
         )}
         {pubkey && <KeyField label="Public key" value={nip19.npubEncode(pubkey)} help="Share this so people can find you." />}
       </div>
+      {!isNew && pubkey && <WalletSettings key={pubkey} account={pubkey} />}
       {isNew && (
         <Link to="/people-to-follow" className="btn-primary block text-center mt-4 hover:text-white">I've saved it. Find people to follow</Link>
       )}

@@ -1,19 +1,21 @@
 import { ArrowPathRoundedSquareIcon, BoltIcon, ChatBubbleOvalLeftIcon, EllipsisHorizontalIcon, FlagIcon, HandThumbDownIcon, HeartIcon, MinusCircleIcon, PlusCircleIcon, SpeakerWaveIcon, SpeakerXMarkIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { BoltIcon as BoltSolidIcon, HeartIcon as HeartSolidIcon } from '@heroicons/react/24/solid';
 import { Event, SimplePool, nip19 } from 'nostr-tools';
-import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { showCustomToast } from './CustomToast';
-import { deleteEvents, getZapAddress, reactToPost, repostMessage, sendZap } from '../utils/helperFunctions';
+import { deleteEvents, reactToPost, repostMessage } from '../utils/helperFunctions';
 import { removeFromFeed } from '../utils/feed';
 import { User } from '../utils/interfaces';
 import { setMuted, useMutes } from '../utils/mutes';
-import { NoteAction, addZap, getPeople, respond, undo, useNoteStats, useViewer } from '../utils/noteStats';
+import { NoteAction, getPeople, respond, undo, useNoteStats, useViewer } from '../utils/noteStats';
 import { Direction } from '../utils/tuning';
+import { getZapAddress } from '../utils/zaps';
 import ProfilesModal from './ProfilesModal';
 import ReportDialog from './ReportDialog';
 import ShareButton from './ShareButton';
 import TuneDialog from './TuneDialog';
+import ZapDialog from './ZapDialog';
 import { Dialog } from './ui';
 
 interface Props {
@@ -84,19 +86,7 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
   const react = (action: 'like' | 'dislike', isDone: boolean) =>
     toggle(action, isDone, () => reactToPost(user, id, pool, nostrExists, action === 'like' ? '+' : '-', keyValue));
 
-  const zap = requireLogin(async () => {
-    setZapping(true);
-    try {
-      await sendZap(user, id);
-      addZap(id);
-      showCustomToast('Zap sent!');
-    } catch (error) {
-      console.error('Error sending zap:', error);
-      showCustomToast("Couldn't send the zap. You need a Lightning wallet extension such as Alby.", 'error');
-    } finally {
-      setZapping(false);
-    }
-  });
+  const closeZap = useCallback(() => setZapping(false), []);
 
   return (
     <div ref={barRef} className="flex items-center justify-between max-w-md -mx-2 mt-1">
@@ -121,10 +111,10 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
         onShowPeople={() => setList('likes')}
       />
       <Action
-        icon={zapping ? <BoltSolidIcon className="h-[18px] w-[18px] animate-pulse text-amber-400" /> : <BoltIcon className="h-[18px] w-[18px]" />}
+        icon={stats.zapped ? <BoltSolidIcon className="h-[18px] w-[18px] text-amber-400" /> : <BoltIcon className="h-[18px] w-[18px]" />}
         label={zapAddress ? 'Zap' : `${user.name} can't receive zaps`} count={stats.zaps} capped={stats.capped}
-        color="hover:text-amber-400" disabled={!zapAddress || zapping}
-        onClick={zap}
+        color="hover:text-amber-400" disabled={!zapAddress}
+        onClick={requireLogin(() => setZapping(true))}
         onShowPeople={() => setList('zaps')}
       />
       <ShareButton path={`/note/${id}`} title={`Note by ${user.name}`} />
@@ -165,6 +155,8 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
       {tuning && note && viewer && (
         <TuneDialog direction={tuning} note={{ id, ...note }} user={user} viewer={viewer} account={account} onClose={() => setTuning(null)} />
       )}
+
+      {zapping && <ZapDialog address={zapAddress} recipient={user.pubkey} name={user.name} noteId={id} pool={pool} account={account} onClose={closeZap} />}
 
       {reporting && <ReportDialog noteId={id} author={user.pubkey} name={user.name} account={account} onClose={() => setReporting(false)} />}
 

@@ -1,9 +1,7 @@
 import { bech32 } from 'bech32';
 import { Buffer } from 'buffer';
 import { RELAYS } from "../utils/constants";
-import { LightningAddress } from "@getalby/lightning-tools";
 import { Event, SimplePool } from "nostr-tools";
-import { getMetadataFromCache } from "./cachingUtils";
 import { API_URLS } from "./apiConstants";
 import { removeHiddenDetails } from "./mediaPrivacy";
 import { fetchLatest, publishEvent, signEvent } from "./relayPool";
@@ -57,22 +55,6 @@ export function bech32Decoder(currPrefix: string, data: string) {
       throw Error('Invalid address format');
   }
   return Buffer.from(bech32.fromWords(words));
-}
-
-/** Where to send a user's zaps. Older profiles here kept the lightning address in nip05. */
-export function getZapAddress(user: User): string {
-  return getMetadataFromCache(user.pubkey)?.lud16 || user.nip05 || '';
-}
-
-export async function sendZap(user: User, id: string) {
-  const ln = new LightningAddress(getZapAddress(user));
-  await ln.fetch();
-  await ln.zap({
-    satoshi: 10,
-    comment: "Awesome note!",
-    relays: RELAYS,
-    e: id
-  });
 }
 
 //NIP-25: https://github.com/nostr-protocol/nips/blob/master/25.md
