@@ -7,7 +7,7 @@ import { Metadata } from "../utils/interfaces";
 import { nip19 } from "nostr-tools";
 import Loading from "./Loading";
 import NoteCard from "./NoteCard";
-import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon, PencilSquareIcon, ClipboardDocumentIcon, SpeakerWaveIcon, SpeakerXMarkIcon } from '@heroicons/react/24/outline';
+import { UserPlusIcon, ChatBubbleLeftRightIcon, UserMinusIcon, PencilSquareIcon, BoltIcon, ClipboardDocumentIcon, SpeakerWaveIcon, SpeakerXMarkIcon } from '@heroicons/react/24/outline';
 import { usePersonNotes } from "../utils/personNotes";
 import NewMessageDialog from "./NewMessageDialog";
 import { Helmet } from 'react-helmet-async';
@@ -18,8 +18,9 @@ import { normalizeMetadata, setMetadataToCache } from "../utils/cachingUtils";
 import { RELAYS } from "../utils/constants";
 import ProfileEditor from "./ProfileEditor";
 import ShareButton from "./ShareButton";
+import ZapDialog from "./ZapDialog";
 import { showCustomToast } from "./CustomToast";
-import { useLayoutEffect } from "react";
+import { useCallback, useLayoutEffect } from "react";
 import { setMuted, useMutes } from "../utils/mutes";
 import { handleFollowUnfollow } from "../utils/followUtils";
 
@@ -54,6 +55,8 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
 
     const muted = useMutes();
     const [changingMute, setChangingMute] = useState(false);
+    const [zapping, setZapping] = useState(false);
+    const closeZap = useCallback(() => setZapping(false), []);
 
     const { npub } = useParams<{ npub: string }>();
     const navigate = useNavigate();
@@ -347,6 +350,12 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                                 <ChatBubbleLeftRightIcon className="h-4 w-4" />
                                 Message
                             </button>
+                            {profileData.lud16 && (
+                                <button onClick={() => setZapping(true)} className="btn-secondary flex items-center gap-2 text-sm">
+                                    <BoltIcon className="h-4 w-4" />
+                                    Zap
+                                </button>
+                            )}
                             <button onClick={toggleMute} disabled={changingMute} className="btn-ghost flex items-center gap-2 text-sm px-3 disabled:opacity-50">
                                 {muted.has(pubkey) ? <SpeakerWaveIcon className="h-4 w-4" /> : <SpeakerXMarkIcon className="h-4 w-4" />}
                                 {muted.has(pubkey) ? 'Unmute' : 'Mute'}
@@ -430,6 +439,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
                         </div>
                     )}
                 </div>
+            )}
+            {zapping && profileData?.lud16 && (
+                <ZapDialog address={profileData.lud16} recipient={pubkey} name={profileData.name || 'them'} pool={pool}
+                    account={{ pool, nostrExists, keyValue }} onClose={closeZap} />
             )}
             {isLoggedIn && pubkey && <NewMessageDialog
                 isOpen={isMessageDialogOpen}
