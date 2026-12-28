@@ -4,6 +4,11 @@ type Note = Pick<Event, 'kind' | 'content' | 'tags'>;
 
 const MAX_LENGTH = 50;
 
+/** Suggestions for people who don't know where to start */
+export const POPULAR_TOPICS = ['bitcoin', 'nostr', 'art', 'photography', 'music', 'foodstr', 'travel'];
+
+export const topicPath = (hashtag: string) => `/topic/${encodeURIComponent(hashtag.replace(/^#/, ''))}`;
+
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase();
 /** Hashtags can't have spaces, so "world cup" is written #worldcup */
 const asHashtag = (text: string) => normalize(text).replace(/^#/, '').replace(/[\s_-]/g, '');

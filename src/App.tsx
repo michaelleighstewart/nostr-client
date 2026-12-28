@@ -17,6 +17,7 @@ import NavBar from "./components/NavBar";
 import BYOAlgorithm from "./components/BYOAlgorithm";
 import Firehose from './components/Firehose';
 import Gallery from './components/Gallery';
+import Topic from './components/Topic';
 import SharedAlgorithmPage from './components/SharedAlgorithmPage';
 import { Suspense, lazy, useState, useEffect, useLayoutEffect, useMemo, useCallback, PropsWithChildren } from "react";
 
@@ -183,6 +184,7 @@ function App() {
             <Routes>
               <Route index element={<Home keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="firehose" element={<Firehose pool={pool} />} />
+              <Route path="topic/:topic" element={<Topic pool={pool} nostrExists={nostrExists} keyValue={key} />} />
               <Route path="edit-profile" element={requireLogin(<><PageTitle title="Edit profile" /><EditProfile keyValue={key} pool={pool} nostrExists={nostrExists} /></>)} />
               <Route path="profile/:npub" element={<Profile keyValue={key} pool={pool} nostrExists={nostrExists} />} />
               <Route path="profile" element={requireLogin(<Profile keyValue={key} pool={pool} nostrExists={nostrExists} />)} />

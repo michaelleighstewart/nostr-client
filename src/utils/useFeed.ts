@@ -17,7 +17,13 @@ export function useFeed(viewer: Viewer, listRef: RefObject<HTMLElement>): Feed {
       return onScreen.length > 0 ? Number(onScreen[onScreen.length - 1].dataset.postedAt) : null;
     }
   }), [feed, listRef]);
+  useKeepPlace(feed, listRef);
 
+  return feed;
+}
+
+/** Puts the page back where it was on return, going by the note at the top of the screen. */
+export function useKeepPlace(feed: { anchor: Feed['anchor'] }, listRef: RefObject<HTMLElement>): void {
   useLayoutEffect(() => {
     // Otherwise the browser also tries to restore the position, and they fight
     window.history.scrollRestoration = 'manual';
@@ -57,6 +63,4 @@ export function useFeed(viewer: Viewer, listRef: RefObject<HTMLElement>): Feed {
       takeOver.forEach(type => window.removeEventListener(type, stop));
     };
   }, [feed, listRef]);
-
-  return feed;
 }

@@ -6,6 +6,7 @@ import { getTrustedAuthors } from '../utils/publicFeed';
 import { queryFast } from '../utils/relayPool';
 import { Follows, useFollows } from '../utils/useFollows';
 import { useMutes } from '../utils/mutes';
+import { POPULAR_TOPICS } from '../utils/topics';
 import PeopleList from './PeopleList';
 import { EmptyState, PageHeader, RowPlaceholders } from './ui';
 
@@ -15,7 +16,6 @@ interface PeopleToFollowProps {
   nostrExists: boolean | null;
 }
 
-const TOPICS = ['bitcoin', 'nostr', 'art', 'photography', 'music', 'food', 'travel'];
 const POSTS_PER_TOPIC = 60;
 
 export default function PeopleToFollow({ keyValue, pool, nostrExists }: PeopleToFollowProps) {
@@ -35,7 +35,7 @@ export default function PeopleToFollow({ keyValue, pool, nostrExists }: PeopleTo
     <div className="page">
       <PageHeader title="Discover" />
       <div className="flex flex-wrap gap-2 mb-3">
-        {['', ...new Set([...TOPICS, ...(topic ? [topic] : [])])].map(name => (
+        {['', ...new Set([...POPULAR_TOPICS, ...(topic ? [topic] : [])])].map(name => (
           <button
             key={name}
             type="button"
