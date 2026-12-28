@@ -21,6 +21,9 @@ Promise.all([import('nostr-tools/wasm'), import('nostr-wasm/gzipped')])
   })
   .catch(error => console.warn('Checking signatures without WebAssembly:', error));
 
+/** Whether an event is really by who it says. Can throw if it isn't a proper event. */
+export const isSigned = (event: Event): boolean => verify(event);
+
 export class QueuedPool extends SimplePool {
   verifyEvent = ((event: Event) => verify(event)) as SimplePool['verifyEvent'];
   private active = new Map<string, number>();

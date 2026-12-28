@@ -1,13 +1,17 @@
 import { Event, Filter, SimplePool } from 'nostr-tools';
 import { AlgorithmSettings } from './algoStorage';
+import { getMetadataFromCache } from './cachingUtils';
 import { RELAYS } from './constants';
 import { Answer } from './feedLoader';
 import { ExtendedEvent } from './interfaces';
 import { getMutes } from './mutes';
+import { loadMetadata } from './metadataLoader';
 import { queryFast, queryRelay } from './relayPool';
-import { Engagement, RankedNote, eligibleNotes, needsEngagement, noEngagement, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
+import { Engagement, RankedNote, eligibleNotes, needsEngagement, noEngagement, noteAuthor, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
 import { embeddedNote } from './reposts';
 import { topicMatcher } from './topics';
+import { believableZaps, checkSigner, sumSats } from './zapTrust';
+import { getZapAddress } from './zaps';
 
 /** Counting responses takes a while, so start with the most promising notes and count the rest once those are showing */
 export const FIRST_CANDIDATES = 100;
@@ -26,6 +30,8 @@ const LIKES_TIME_LIMIT = 4000;
 export const LIKES_RELAYS = [...RELAYS].sort((a, b) => Number(b.includes('primal')) - Number(a.includes('primal')));
 /** Likes far outnumber notes, so look back less far for them */
 const MAX_LIKES_HOURS = 72;
+const ZAP_CHECK_TIME_LIMIT = 4000;
+const MAX_ZAP_CHECKS = 40;
 
 const chunk = <T>(items: T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
@@ -125,6 +131,26 @@ async function loadEngagement(pool: SimplePool, notes: Event[], cache: Map<strin
   missing.forEach(id => cache.set(id, tally.get(id) ?? noEngagement()));
 }
 
+const zapAddressOf = (pubkey: string) => getZapAddress({ pubkey, nip05: getMetadataFromCache(pubkey)?.nip05 });
+
+/** Asks authors' wallet services about large zaps, so that fake ones can't put a note on top. */
+async function checkLargeZaps(pool: SimplePool, notes: Event[], cache: Map<string, Engagement>): Promise<void> {
+  const claims = notes.map(note => ({ author: noteAuthor(note), zaps: [...cache.get(subjectId(note))?.receipts.values() ?? []] }));
+  const getDoubtful = () => claims
+    .map(({ author, zaps }) => ({ address: zapAddressOf(author), author, doubt: sumSats(zaps) - sumSats(believableZaps(zaps, zapAddressOf(author))) }))
+    .filter(({ doubt }) => doubt > 0)
+    .sort((a, b) => b.doubt - a.doubt);
+  const check = async () => {
+    await loadMetadata(pool, getDoubtful().map(({ author }) => author));
+    // Asking about one person usually settles it for everyone with the same service
+    const services = new Map(getDoubtful().map(({ address }) => [address.split('@')[1], address] as const).reverse());
+    await Promise.all([...services.values()].filter(Boolean).slice(-MAX_ZAP_CHECKS).map(checkSigner));
+    const left = new Set(getDoubtful().map(({ address }) => address).filter(Boolean));
+    await Promise.all([...left].slice(0, MAX_ZAP_CHECKS).map(checkSigner));
+  };
+  await Promise.race([check(), new Promise(resolve => setTimeout(resolve, ZAP_CHECK_TIME_LIMIT))]);
+}
+
 /** Ranks the most promising notes in a time window. Pass the same cache again to re-rank without asking the relays twice. */
 export async function rankWindow(
   pool: SimplePool, { window, likes }: { window: Event[]; likes: Event[] }, algorithm: AlgorithmSettings, following: string[], cache: Map<string, Engagement>,
@@ -134,7 +160,7 @@ export async function rankWindow(
   const notes = eligibleNotes(window, algorithm, mutedPeople);
   const postCounts = new Map<string, number>();
   window.filter(event => event.kind !== 5).forEach(({ pubkey }) => postCounts.set(pubkey, (postCounts.get(pubkey) ?? 0) + 1));
-  const context = { engagement: cache, following: new Set(following), mutedPeople, postCounts, now: Math.floor(Date.now() / 1000) };
+  const context = { engagement: cache, following: new Set(following), mutedPeople, postCounts, getZapAddress: zapAddressOf, now: Math.floor(Date.now() / 1000) };
   if (!needsEngagement(algorithm)) return rankNotes(notes, algorithm, context);
 
   const known = [...window, ...likes];
@@ -142,6 +168,7 @@ export async function rankWindow(
   const candidates = pickCandidates(notes, algorithm, roughly, limit);
   try {
     await loadEngagement(pool, candidates, cache, known);
+    if (algorithm.zapAmounts && algorithm.weights.zaps > 0) await checkLargeZaps(pool, candidates, cache);
   } catch (error) {
     console.warn('Ranking without everyone\'s responses:', error);
     return rankNotes(candidates, algorithm, roughly);

@@ -63,8 +63,38 @@ test("large zaps count once the author's wallet service vouches for them, and fa
   expect(ask).toHaveBeenCalledOnce();
 });
 
-test('many small fakes are doubted too', () => {
-  expect(count(...Array.from({ length: 11 }, () => zap(100, { by: generateSecretKey() }))).sats).toBe(0);
+test('many small fakes are doubted too', async () => {
+  expect(count(...Array.from({ length: 50 }, () => zap(100, { by: generateSecretKey() })))).toMatchObject({ sats: 900, hasDoubtfulZaps: true });
+  app.setZapAddress(note, 'author@x.com');
+  await app.checkZaps(note);
+  expect(app.getStats(note).sats).toBe(0);
+});
+
+test("a total doesn't shrink while larger zaps are checked", async () => {
+  app.setZapAddress(note, 'author@x.com');
+  expect(count(zap(210), zap(420)).sats).toBe(630);
+  expect(count(zap(5000)).sats).toBe(630);
+  expect(count(zap(50)).sats).toBe(680);
+  await app.checkZaps(note);
+  expect(app.getStats(note).sats).toBe(5680);
+});
+
+test('ranked feeds put real zaps above fake ones, and ignore names nobody signed for', async () => {
+  const { rankNotes, tallyEngagement } = await import('./ranking');
+  const algorithm = { weights: { recency: 0, network: 0, replies: 0, reposts: 0, likes: 0, zaps: 3, quiet: 0 }, boost: [], morePeople: [], lessPeople: [], maxPerPerson: 0, zapAmounts: true };
+  const write = (content: string) => finalizeEvent({ kind: 1, created_at: 1, content, tags: [] }, generateSecretKey());
+  const [real, fake, unsigned] = [write('real'), write('fake'), write('unsigned')];
+  const zapTo = (id: string, ...rest: Parameters<typeof zap>) => { note = id; return zap(...rest); };
+  const borrowed = zapTo(unsigned.id, 500);
+  const request = JSON.parse(borrowed.tags[2][1]);
+  borrowed.tags[2][1] = JSON.stringify({ ...request, pubkey: getPublicKey(bob) });
+  const events = [zapTo(real.id, 5000), zapTo(fake.id, 900000, { by: stranger }), borrowed];
+  app.confirmSigner('author@x.com', getPublicKey(service));
+  const ranked = rankNotes([fake, unsigned, real], algorithm as never, {
+    engagement: tallyEngagement(events), following: new Set(), mutedPeople: new Set(), postCounts: new Map(), getZapAddress: () => 'author@x.com', now: 1
+  });
+  expect(ranked[0].event.content).toBe('real');
+  expect(ranked.map(({ reasons }) => reasons)).toEqual([['Zapped 5K sats'], [], []]);
 });
 
 test('a service is only believed about its own customers', () => {
