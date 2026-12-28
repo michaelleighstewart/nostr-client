@@ -168,21 +168,21 @@ export function queryRelay(pool: SimplePool, relay: string, filter: Filter, know
 }
 
 /**
- * Asks every relay, without letting a slow one hold up the rest. Use querySync or
+ * Asks every relay (ours, unless told otherwise), without letting a slow one hold up the rest. Use querySync or
  * fetchLatest where missing something matters. `enough` can end it sooner, and `onAnswer`
  * gets what each relay had without waiting for the rest.
  */
-export function queryFast(pool: SimplePool, filter: Filter, enough?: (found: number) => boolean, onAnswer?: (events: Event[]) => void): Promise<Event[]> {
+export function queryFast(pool: SimplePool, filter: Filter, enough?: (found: number) => boolean, onAnswer?: (events: Event[]) => void, relays = RELAYS): Promise<Event[]> {
   return new Promise(resolve => {
     const found = new Map<string, Event>();
-    const left = new Set(RELAYS);
+    const left = new Set(relays);
     let anyAnswered = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       clearTimeout(timer);
       resolve([...found.values()]);
     };
-    RELAYS.forEach(relay => queryRelay(pool, relay, filter).then(({ events, answered }) => {
+    relays.forEach(relay => queryRelay(pool, relay, filter).then(({ events, answered }) => {
       events.forEach(event => found.set(event.id, event));
       onAnswer?.(events);
       left.delete(relay);

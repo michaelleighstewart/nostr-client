@@ -1,5 +1,6 @@
 import { Event, SimplePool } from 'nostr-tools';
 import { RELAYS } from './constants';
+import { fetchFromOwnRelays } from './relayLists';
 
 const RELAY_TIMEOUT = 8000;
 
@@ -40,15 +41,17 @@ function askRelay(pool: SimplePool, url: string, pubkey: string): Promise<{ even
 }
 
 /**
- * Looks a profile up on every relay, reporting the ones that didn't answer.
+ * Looks a profile up on every relay, then on the person's own, reporting any of ours that didn't answer.
  * A pool query returns nothing both when there is no profile and when the relays
  * are down, and saving over the second case would wipe the user's profile.
  */
 export async function lookUpProfile(pool: SimplePool, pubkey: string): Promise<ProfileLookup> {
+  const elsewhere = fetchFromOwnRelays(pool, pubkey, { kinds: [0], authors: [pubkey] });
   const answers = await Promise.all(RELAYS.map(url => askRelay(pool, url, pubkey)));
+  const event = answers.reduce<Event | null>((newest, { event }) =>
+    event && (!newest || event.created_at > newest.created_at) ? event : newest, null);
   return {
-    event: answers.reduce<Event | null>((newest, { event }) =>
-      event && (!newest || event.created_at > newest.created_at) ? event : newest, null),
+    event: event ?? await elsewhere,
     unreachable: RELAYS.filter((_, i) => !answers[i].answered),
   };
 }

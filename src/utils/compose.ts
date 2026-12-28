@@ -1,7 +1,8 @@
 import { Event, SimplePool, nip19 } from 'nostr-tools';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useViewer } from './noteStats';
-import { publishEvent, signEvent, toPubkey } from './relayPool';
+import { publishPublicly } from './relayLists';
+import { signEvent, toPubkey } from './relayPool';
 
 /** A note being written. Mentions are written as @name, so this says who each name is. */
 export interface Draft {
@@ -67,7 +68,7 @@ export async function publishNote(
     if (!tags.some(([name, value]) => name === tag[0] && value === tag[1])) tags.push(tag);
   });
   const event = await signEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, nostrExists, keyValue);
-  await publishEvent(pool, event);
+  await publishPublicly(pool, event);
   return event;
 }
 
