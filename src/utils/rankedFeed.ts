@@ -1,4 +1,4 @@
-import { Event, Filter, SimplePool, verifyEvent } from 'nostr-tools';
+import { Event, Filter, SimplePool } from 'nostr-tools';
 import { AlgorithmSettings } from './algoStorage';
 import { RELAYS } from './constants';
 import { Answer } from './feedLoader';
@@ -6,6 +6,7 @@ import { ExtendedEvent } from './interfaces';
 import { getMutes } from './mutes';
 import { queryFast, queryRelay } from './relayPool';
 import { Engagement, RankedNote, eligibleNotes, needsEngagement, noEngagement, pickCandidates, rankNotes, subjectId, tallyEngagement } from './ranking';
+import { embeddedNote } from './reposts';
 import { topicMatcher } from './topics';
 
 /** Counting responses takes a while, so start with the most promising notes and count the rest once those are showing */
@@ -150,16 +151,6 @@ export async function rankWindow(
 
 const toExtended = (event: Event, related: Partial<ExtendedEvent> = {}): ExtendedEvent =>
   ({ ...event, deleted: false, repostedEvent: null, repliedEvent: null, rootEvent: null, ...related });
-
-/** A repost carries a copy of the note, which could be forged, so only trust it if the signature holds. */
-function embeddedNote(repost: Event): Event | null {
-  try {
-    const note = JSON.parse(repost.content);
-    return note.id === subjectId(repost) && verifyEvent(note) ? note : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Attaches the notes being reposted or replied to. Reposts of notes that can't be found are dropped. */
 export async function attachRelated(pool: SimplePool, events: Event[]): Promise<ExtendedEvent[]> {

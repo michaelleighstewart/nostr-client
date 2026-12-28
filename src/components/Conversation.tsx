@@ -31,6 +31,20 @@ interface UserMetadata {
   name?: string;
 }
 
+/** Fetching media tells whoever hosts it the reader's IP address, and that they've opened the message. */
+function TapToShow({ what, url, children }: { what: string; url: string; children: React.ReactNode }) {
+  const [shown, setShown] = useState(false);
+  if (shown) return <>{children}</>;
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* not a real address */ }
+  return (
+    <button type="button" onClick={() => setShown(true)} className="block w-full text-left rounded-lg border border-white/10 bg-black/20 hover:bg-black/30 px-3 py-2 my-1">
+      <span className="block text-sm font-medium">Show {what}</span>
+      {host && <span className="block text-xs text-gray-400">From {host}, which will see your IP address</span>}
+    </button>
+  );
+}
+
 /** Messages asked for at a time, in each direction */
 const PAGE_SIZE = 20;
 
@@ -229,9 +243,11 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     }
   };
 
-  const renderMessageContent = (content: string) => {
+  const renderMessageContent = (content: string, own: boolean) => {
+    const guard = (what: string, url: string, media: JSX.Element, key?: number) =>
+      own ? media : <TapToShow key={key} what={what} url={url}>{media}</TapToShow>;
     const urlRegex = /(https?:\/\/[^\s]+)/g;
-    const imageRegex = /\.(jpeg|jpg|gif|png)$/i;
+    const imageRegex = /\.(jpeg|jpg|gif|png|webp|avif)$/i;
     const youtubeRegex = /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?([^\s&]+)/;
     const videoRegex = /\.(mp4|webm|ogg)$/i;
   
@@ -241,7 +257,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     const processedContent = parts.map((part, index) => {
       if (part.match(urlRegex)) {
         if (part.match(imageRegex)) {
-          return <img key={index} src={part} alt="Embedded content" className="max-w-full h-auto cursor-pointer" onClick={() => setModalImage(part)} />;
+          return guard('picture', part, <img key={index} src={part} alt="Embedded content" className="max-w-full h-auto cursor-pointer" onClick={() => setModalImage(part)} />, index);
         } else if (part.match(youtubeRegex)) {
           const match = part.match(youtubeRegex);
           if (match && match[1]) {
@@ -249,7 +265,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           }
           return <a key={index} href={part} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{part}</a>;
         } else if (part.match(videoRegex)) {
-          return <video key={index} src={part} controls className="max-w-full h-auto" />;
+          return guard('video', part, <video key={index} src={part} controls className="max-w-full h-auto" />, index);
         } else {
           return <a key={index} href={part} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{part}</a>;
         }
@@ -261,7 +277,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     return (
       <>
         <div>{processedContent}</div>
-        {youtubeVideoId && (
+        {youtubeVideoId && guard('YouTube video', 'https://www.youtube.com', (
           <div className="mt-2">
             <iframe
               width="100%"
@@ -272,7 +288,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
               allowFullScreen
             ></iframe>
           </div>
-        )}
+        ))}
       </>
     );
   };
@@ -317,7 +333,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
               return (
                 <div key={message.id} className={`flex flex-col max-w-[80%] ${own ? 'self-end items-end' : 'self-start items-start'} ${endsRun ? 'mb-2' : ''}`}>
                   <div className={`px-3.5 py-2 rounded-xl text-[15px] leading-relaxed break-words whitespace-pre-wrap max-w-full ${own ? 'bg-violet-600 text-white [&_a]:text-white [&_a]:underline' : 'bg-[var(--color-bg-input)] text-gray-100'}`}>
-                    {renderMessageContent(message.content)}
+                    {renderMessageContent(message.content, own)}
                   </div>
                   {endsRun && (
                     <time className="text-xs text-gray-500 mt-1 px-1" title={new Date(message.created_at * 1000).toLocaleString()}>{timeAgo(message.created_at)}</time>

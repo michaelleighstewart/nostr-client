@@ -1,4 +1,4 @@
-import { queryFast, useRelaysReady } from '../utils/relayPool';
+import { queryFast, queryRelay, useRelaysReady } from '../utils/relayPool';
 import React, { useState, useEffect, useMemo } from 'react';
 import { SimplePool, Event, nip19 } from 'nostr-tools';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -35,6 +35,9 @@ interface Reply {
   replies: Reply[];
 }
 
+const toReply = ({ id, content, pubkey, created_at, tags }: Event): Reply =>
+  ({ id, content, pubkey, created_at, tags, reactions: [], replies: [], hashtags: [] });
+
 const toEventId = (id: string | undefined): string | undefined => {
   try {
     const decoded = nip19.decode(id ?? '');
@@ -67,6 +70,7 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
   const [parent, setParent] = useState<ExtendedEvent | null>(null);
   const [post, setPost] = useState<Reply | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingReplies, setLoadingReplies] = useState(true);
   const [metadata, setMetadata] = useState<Record<string, Metadata>>({});
   const [allRepliesNew, setAllRepliesNew] = useState<Record<string, Reply>>({});
   const [threadedReplies, setThreadedReplies] = useState<Record<string, Reply>>({});
@@ -78,59 +82,30 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
 
   const navigate = useNavigate();
 
+  // Shows each relay's answer as it comes, because some take many seconds or never reply
   useEffect(() => {
     if (!pool || !id || !isPoolReady) return;
-  
-    const allReplies: Record<string, Reply> = {};
-  
-    const sub = pool.subscribeManyEose(
-      RELAYS,
-      [
-        { kinds: [1], ids: [id] },
-        { kinds: [1], '#e': [id] }
-      ],
-      {
-        onevent: (event: Event) => {
-          if (event.kind === 1) {
-            const newReply: Reply = {
-              id: event.id,
-              content: event.content,
-              pubkey: event.pubkey,
-              created_at: event.created_at,
-              tags: event.tags,
-              reactions: [],
-              replies: [],
-              hashtags: []
-            };
-            const newReplyExtendedEvent: ExtendedEvent = {
-              ...event,
-              deleted: false,
-              repostedEvent: null,
-              repliedEvent: null,
-              rootEvent: null
-            }
-    
-            if (event.id === id) {
-              setPost(newReply);
-              setEvent(newReplyExtendedEvent);
-            } else {
-              allReplies[event.id] = newReply;
-            }
-          }
-        },
-        onclose: () => {
-          setAllRepliesNew(allReplies);
-          setLoading(false);
-  
-          loadMetadata(pool, Object.values(allReplies).map(reply => reply.pubkey))
-            .then(loaded => setMetadata(prev => ({ ...prev, ...loaded })));
-        },
-      }
-    );
-  
-    return () => {
-      sub.close();
-    };
+    let cancelled = false;
+
+    Promise.all(RELAYS.map(async relay => {
+      const { events: [found] } = await queryRelay(pool, relay, { kinds: [1], ids: [id] });
+      if (cancelled || !found) return;
+      setPost(prev => prev ?? toReply(found));
+      setEvent(prev => prev ?? { ...found, deleted: false, repostedEvent: null, repliedEvent: null, rootEvent: null });
+      setLoading(false);
+    })).then(() => { if (!cancelled) setLoading(false); });
+
+    Promise.all(RELAYS.map(async relay => {
+      const { events } = await queryRelay(pool, relay, { kinds: [1], '#e': [id] });
+      const replies = events.filter(event => event.id !== id);
+      if (cancelled || replies.length === 0) return;
+      setAllRepliesNew(prev => ({ ...Object.fromEntries(replies.map(reply => [reply.id, toReply(reply)])), ...prev }));
+      loadMetadata(pool, replies.map(reply => reply.pubkey)).then(loaded => {
+        if (!cancelled) setMetadata(prev => ({ ...prev, ...loaded }));
+      });
+    })).then(() => { if (!cancelled) setLoadingReplies(false); });
+
+    return () => { cancelled = true; };
   }, [id, pool, isPoolReady]);
 
 
@@ -284,7 +259,7 @@ const NotePage: React.FC<PostProps & { id: string | undefined }> = ({ pool, nost
       )}
       <h2 className="text-xl font-bold mt-6 mb-4">Replies</h2>
 {visibleReplies.length === 0 ? (
-  <p>No replies yet</p>
+  <p>{loadingReplies ? 'Looking for replies...' : 'No replies yet'}</p>
 ) : (
   visibleReplies.map(showReply)
 )}
