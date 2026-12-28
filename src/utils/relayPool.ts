@@ -121,6 +121,8 @@ const GRACE = 800;
 /** Relays that didn't answer the last thing they were asked */
 const struggling = new Set<string>();
 
+export const isStruggling = (relay: string): boolean => struggling.has(relay);
+
 /** False when finding nothing says more about the relays than about what's on them. */
 export const areRelaysAnswering = (): boolean => RELAYS.some(relay => !struggling.has(relay));
 

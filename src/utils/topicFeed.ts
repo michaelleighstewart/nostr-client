@@ -7,7 +7,7 @@ import { ExtendedEvent, Metadata } from './interfaces';
 import { loadMetadata } from './metadataLoader';
 import { getFollowedPubkeys } from './profileUtils';
 import { getPublicFeed, getPublicFeedUpdate } from './publicFeed';
-import { fetchLatest, queryRelay } from './relayPool';
+import { fetchLatest, isStruggling, queryRelay } from './relayPool';
 
 /** Hashtags are open to anyone, and mostly used by bots, so notes from people somebody vouches for come first. */
 export type TopicSource = 'known' | 'everyone';
@@ -18,7 +18,7 @@ const AUTHORS_PER_REQUEST = 1000;
 /** Keep looking until this many turn up, as most of what strangers post is left out */
 const WORTH_SHOWING = 8;
 const MAX_PAGES = 5;
-/** How long to wait for slower relays once one has answered */
+/** How long to wait for slower relays once there's a full page */
 const GRACE = 1500;
 const LIST_WAIT = 4000;
 const POLL_INTERVAL = 30 * 1000;
@@ -42,19 +42,25 @@ interface Answer {
   answered: boolean;
 }
 
-/** Asks every relay, without letting a slow one hold up the rest. */
-function ask(pool: SimplePool, filters: Filter[]): Promise<Answer> {
+/**
+ * Asks every relay. Once one has a full page, slow ones don't hold it up. Before that they're waited for,
+ * as they may have far more. Meanwhile, `onSome` gets what has been found so far.
+ */
+function ask(pool: SimplePool, filters: Filter[], onSome?: (events: Event[]) => void): Promise<Answer> {
   return new Promise(resolve => {
     const events = new Map<string, Event>();
     let completeSince: number | null = null;
     let answered = false;
-    let left = RELAYS.length;
+    const left = new Set(RELAYS);
+    let finished = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       clearTimeout(timer);
+      finished = true;
       resolve({ events: [...events.values()], completeSince, answered });
     };
     RELAYS.forEach(relay => Promise.all(filters.map(filter => queryRelay(pool, relay, filter))).then(answers => {
+      if (finished) return;
       for (const answer of answers) {
         answer.events.forEach(event => events.set(event.id, event));
         if (answer.events.length >= PAGE) {
@@ -62,9 +68,10 @@ function ask(pool: SimplePool, filters: Filter[]): Promise<Answer> {
         }
         answered ||= answer.answered;
       }
-      left--;
-      if (left === 0) finish();
-      else if (answered) timer ??= setTimeout(finish, GRACE);
+      left.delete(relay);
+      if (left.size === 0 || (answered && [...left].every(isStruggling))) finish();
+      else if (completeSince !== null) timer ??= setTimeout(finish, GRACE);
+      else if (events.size > 0) onSome?.([...events.values()]);
     }));
   });
 }
@@ -127,14 +134,18 @@ export class TopicFeed {
     let answered = true;
     this.checkedAt ||= now();
     for (let page = 0; page < MAX_PAGES && found < WORTH_SHOWING && !ended; page++) {
-      const answer = await ask(this.pool, await this.filters({ until: this.until }));
+      const show = (events: Event[]) => {
+        const added = this.choose(events);
+        found += added.length;
+        if (added.length === 0) return;
+        this.update({ notes: [...this.state.notes, ...added].sort(newestFirst) });
+        this.loadNames(added);
+      };
+      const answer = await ask(this.pool, await this.filters({ until: this.until }), show);
       answered = answer.answered;
       if (!answered) break;
       const { completeSince } = answer;
-      const added = this.choose(answer.events.filter(event => completeSince === null || event.created_at >= completeSince));
-      found += added.length;
-      if (added.length > 0) this.update({ notes: [...this.state.notes, ...added].sort(newestFirst) });
-      this.loadNames(added);
+      show(answer.events.filter(event => completeSince === null || event.created_at >= completeSince));
       ended = completeSince === null;
       // Asking for the same moment again would get the same answer
       if (completeSince !== null) this.until = completeSince === this.until ? completeSince - 1 : completeSince;
