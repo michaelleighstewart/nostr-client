@@ -7,6 +7,7 @@ import { PayDetails, ZapError, fetchPayDetails } from '../utils/lightning';
 import { addZap, useViewer } from '../utils/noteStats';
 import { PaymentUnknownError } from '../utils/wallet';
 import { AMOUNTS, MAX_MESSAGE, Zap, canSeePayment, createZap, getPayer, getUsualAmount, rememberAmount, watchPayment } from '../utils/zaps';
+import { confirmSigner } from '../utils/zapTrust';
 import { showCustomToast } from './CustomToast';
 import { Dialog } from './ui';
 
@@ -63,10 +64,13 @@ export default function ZapDialog({ address, recipient, name, noteId, pool, acco
     if (done.current) return;
     done.current = true;
     rememberAmount(paid.sats);
-    if (noteId && paid.receiptKey) addZap(noteId);
+    if (paid.receiptKey) {
+      confirmSigner(address, paid.receiptKey);
+      if (noteId) addZap(noteId, paid.receiptKey, paid.bolt11, paid.sats, message.trim());
+    }
     showCustomToast(`You zapped ${name} ${inSats(paid.sats)}!`);
     onClose();
-  }, [name, noteId, onClose]);
+  }, [address, name, noteId, message, onClose]);
 
   const finishRef = useRef(finish);
   finishRef.current = finish;

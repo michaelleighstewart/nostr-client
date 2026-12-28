@@ -3,6 +3,8 @@ import { RefObject, useCallback, useEffect, useSyncExternalStore } from 'react';
 import { getParentId } from './algoUtils';
 import { NOTE_STATS_CACHE_KEY, readJson, safeSetItem } from './cachingUtils';
 import { RELAYS } from './constants';
+import { invoiceMsats } from './lightning';
+import { checkSigner, isSignerConfirmed } from './zapTrust';
 
 /**
  * Replies, reposts, likes and zaps for every note on screen, in one place.
@@ -10,7 +12,8 @@ import { RELAYS } from './constants';
  * feed costs one question per relay instead of one per note.
  */
 
-type Counts = Record<'replies' | 'reposts' | 'likes' | 'dislikes' | 'zaps', number>;
+/** `zaps` is how many people sent some, and `sats` how much that came to. */
+type Counts = Record<'replies' | 'reposts' | 'likes' | 'dislikes' | 'zaps' | 'sats', number>;
 export type NoteAction = 'like' | 'dislike' | 'repost';
 
 export interface NoteStats extends Counts {
@@ -19,8 +22,19 @@ export interface NoteStats extends Counts {
   disliked: boolean;
   reposted: boolean;
   zapped: boolean;
+  /** Large zaps are being left out, because their receipts may be fake */
+  hasDoubtfulZaps: boolean;
   /** Relays had more than they would send, so large counts are a minimum */
   capped: boolean;
+}
+
+interface NoteZap {
+  sender: string;
+  sats: number;
+  message: string;
+  at: number;
+  /** The key of the wallet service that says it was paid */
+  signer: string;
 }
 
 interface Entry {
@@ -30,7 +44,10 @@ interface Entry {
   reposts: Map<string, string[]>;
   /** Each person's newest reaction, and the ids of all of them */
   reactions: Map<string, { content: string; at: number; ids: string[] }>;
-  zaps: Set<string>;
+  /** By who signed the receipt and for which invoice */
+  zaps: Map<string, NoteZap>;
+  /** The author's Lightning address */
+  zapAddress: string;
   pending: Set<NoteAction>;
   /** Counts from an earlier visit, shown until every relay has answered */
   remembered: Counts | null;
@@ -47,6 +64,8 @@ const RELAY_LIMIT = 500;
 const RELAY_TIMEOUT = 8000;
 const STALE_AFTER = 5 * 60 * 1000;
 const RETRY_DELAY = 15 * 1000;
+/** Faking less than this for a note isn't worth checking for */
+const DOUBTFUL_SATS = 1000;
 const MAX_REMEMBERED = 300;
 const REMEMBER_FOR = 24 * 60 * 60 * 1000;
 /** A little before notes scroll into view, so counts are usually there first */
@@ -78,8 +97,8 @@ const loadRemembered = () => remembered ??= readJson<Remembered>(NOTE_STATS_CACH
 function remember(ids: string[]) {
   const cache = loadRemembered();
   for (const id of ids) {
-    const { replies, reposts, likes, dislikes, zaps } = getStats(id);
-    cache[id] = { counts: { replies, reposts, likes, dislikes, zaps }, at: Date.now() };
+    const { replies, reposts, likes, dislikes, zaps, sats } = getStats(id);
+    cache[id] = { counts: { replies, reposts, likes, dislikes, zaps, sats }, at: Date.now() };
   }
   rememberTimer ??= setTimeout(() => {
     rememberTimer = undefined;
@@ -95,7 +114,7 @@ function getEntry(id: string): Entry {
   if (!entry) {
     const cached = loadRemembered()[id];
     entry = {
-      replies: new Set(), reposts: new Map(), reactions: new Map(), zaps: new Set(), pending: new Set(),
+      replies: new Set(), reposts: new Map(), reactions: new Map(), zaps: new Map(), zapAddress: '', pending: new Set(),
       remembered: cached && Date.now() - cached.at < REMEMBER_FOR ? { ...cached.counts } : null,
       requestedAt: 0, capped: false
     };
@@ -103,6 +122,16 @@ function getEntry(id: string): Entry {
   }
   return entry;
 }
+
+/** The zaps to believe: all of them, unless those from unknown services add up to something worth faking. */
+function believableZaps({ zaps, zapAddress }: Entry): NoteZap[] {
+  const all = [...zaps.values()];
+  const confirmed = all.filter(({ signer }) => isSignerConfirmed(zapAddress, signer));
+  const doubtful = sumSats(all) - sumSats(confirmed);
+  return doubtful >= DOUBTFUL_SATS ? confirmed : all;
+}
+
+const sumSats = (zaps: NoteZap[]) => zaps.reduce((sum, { sats }) => sum + sats, 0);
 
 function buildStats(entry: Entry): NoteStats {
   const own = viewer ? entry.reactions.get(viewer)?.content : undefined;
@@ -112,6 +141,7 @@ function buildStats(entry: Entry): NoteStats {
     repost: !!viewer && entry.reposts.has(viewer)
   };
   const dislikes = [...entry.reactions.values()].filter(({ content }) => content === '-').length;
+  const zaps = believableZaps(entry);
   const total = (name: keyof Counts, live: number, action?: NoteAction) =>
     Math.max(live, entry.remembered?.[name] ?? 0) + (action && entry.pending.has(action) && !done[action] ? 1 : 0);
   return {
@@ -119,11 +149,13 @@ function buildStats(entry: Entry): NoteStats {
     reposts: total('reposts', entry.reposts.size, 'repost'),
     likes: total('likes', entry.reactions.size - dislikes, 'like'),
     dislikes: total('dislikes', dislikes, 'dislike'),
-    zaps: total('zaps', entry.zaps.size),
+    zaps: total('zaps', new Set(zaps.map(({ sender }) => sender)).size),
+    sats: total('sats', sumSats(zaps)),
     liked: done.like || entry.pending.has('like'),
     disliked: done.dislike || entry.pending.has('dislike'),
     reposted: done.repost || entry.pending.has('repost'),
-    zapped: !!viewer && entry.zaps.has(viewer),
+    zapped: !!viewer && zaps.some(({ sender }) => sender === viewer),
+    hasDoubtfulZaps: zaps.length < entry.zaps.size,
     capped: entry.capped
   };
 }
@@ -135,11 +167,37 @@ export function getStats(id: string): NoteStats {
 }
 
 /** Everyone who responded in this way, for listing. */
-export function getPeople(id: string, type: 'likes' | 'dislikes' | 'reposts' | 'zaps'): string[] {
+export function getPeople(id: string, type: 'likes' | 'dislikes' | 'reposts'): string[] {
   const entry = getEntry(id);
   if (type === 'reposts') return [...entry.reposts.keys()];
-  if (type === 'zaps') return [...entry.zaps];
   return [...entry.reactions].filter(([, { content }]) => (content === '-') === (type === 'dislikes')).map(([person]) => person);
+}
+
+/** Who zapped a note, how much in all, and the last thing they said, starting with the most generous. */
+export function getZappers(id: string): { person: string; sats: number; message: string }[] {
+  const people = new Map<string, { person: string; sats: number; message: string }>();
+  for (const { sender, sats, message } of believableZaps(getEntry(id)).sort((a, b) => a.at - b.at)) {
+    const current = people.get(sender);
+    people.set(sender, { person: sender, sats: sats + (current?.sats ?? 0), message: message || current?.message || '' });
+  }
+  return [...people.values()].sort((a, b) => b.sats - a.sats);
+}
+
+/** Says where the author's zaps go, which tells real receipts from fake ones. */
+export function setZapAddress(id: string, address: string): void {
+  const entry = getEntry(id);
+  if (entry.zapAddress === address) return;
+  entry.zapAddress = address;
+  if (entry.zaps.size) changed(id);
+}
+
+/** Finds out whether zaps that were left out are real. */
+export async function checkZaps(id: string): Promise<void> {
+  const { zapAddress } = getEntry(id);
+  if (!zapAddress || !await checkSigner(zapAddress)) return;
+  dirty.add(id);
+  notify();
+  remember([id]);
 }
 
 /** Counts a reply, repost, reaction or zap towards the note it responds to. */
@@ -161,8 +219,9 @@ export function countEvent(event: Event): void {
       if ((id = noteIds[noteIds.length - 1])) setReaction(id, event.pubkey, event.content, event.created_at, event.id);
       break;
     case 9735: {
-      const sender = getZapRequest(event)?.pubkey;
-      if (sender && (id = noteIds[0])) getEntry(id).zaps.add(sender);
+      const request = getZapRequest(event);
+      const bolt11 = event.tags.find(tag => tag[0] === 'bolt11')?.[1]?.toLowerCase() ?? '';
+      if (request && (id = noteIds[0])) recordZap(id, event.pubkey, bolt11, { sender: request.pubkey, sats: paidSats(request, bolt11), message: request.content, at: event.created_at });
       break;
     }
   }
@@ -179,6 +238,16 @@ function setReaction(id: string, person: string, content: string, at: number, ev
 function addRepost(id: string, person: string, eventId: string) {
   const { reposts } = getEntry(id);
   reposts.set(person, [...reposts.get(person) ?? [], eventId]);
+}
+
+const recordZap = (id: string, signer: string, bolt11: string, zap: Omit<NoteZap, 'signer'>) =>
+  getEntry(id).zaps.set(`${signer} ${bolt11}`, { ...zap, signer });
+
+/** What the invoice came to, or nothing if the sender signed for a different amount. */
+function paidSats(request: Event, bolt11: string): number {
+  const msats = invoiceMsats(bolt11);
+  const signedFor = request.tags.find(tag => tag[0] === 'amount')?.[1];
+  return signedFor && Number(signedFor) !== msats ? 0 : Math.floor(msats / 1000);
 }
 
 /** Wallet services sign zap receipts, but only the sender can sign the request inside. */
@@ -400,8 +469,14 @@ export async function undo(id: string, action: NoteAction, publish: (eventIds: s
   return done;
 }
 
-export function addZap(id: string): void {
+/** Counts the user's own zap straight away. Its receipt, once a relay sends it, takes the same place. */
+export function addZap(id: string, signer: string, bolt11: string, sats: number, message: string): void {
   if (!viewer) return;
-  getEntry(id).zaps.add(viewer);
+  const { remembered, zaps } = getEntry(id);
+  if (remembered && !zaps.has(`${signer} ${bolt11}`)) {
+    remembered.sats = (remembered.sats ?? 0) + sats;
+    if (![...zaps.values()].some(({ sender }) => sender === viewer)) remembered.zaps++;
+  }
+  recordZap(id, signer, bolt11, { sender: viewer, sats, message, at: Math.floor(Date.now() / 1000) });
   changed(id);
 }

@@ -6,9 +6,10 @@ import { useNavigate } from 'react-router-dom';
 import { showCustomToast } from './CustomToast';
 import { deleteEvents, reactToPost, repostMessage } from '../utils/helperFunctions';
 import { removeFromFeed } from '../utils/feed';
+import { compactNumber } from '../utils/format';
 import { User } from '../utils/interfaces';
-import { setMuted, useMutes } from '../utils/mutes';
-import { NoteAction, getPeople, respond, undo, useNoteStats, useViewer } from '../utils/noteStats';
+import { isMuted, setMuted, useMutes } from '../utils/mutes';
+import { NoteAction, checkZaps, getPeople, getZappers, respond, setZapAddress, undo, useNoteStats, useViewer } from '../utils/noteStats';
 import { Direction } from '../utils/tuning';
 import { getZapAddress } from '../utils/zaps';
 import ProfilesModal from './ProfilesModal';
@@ -35,7 +36,7 @@ const LIST_TITLES: Record<PeopleList, string> = {
   likes: 'Liked by',
   dislikes: 'Disliked by',
   reposts: 'Reposted by',
-  zaps: 'Zapped by'
+  zaps: 'Zapped'
 };
 
 const FAILURES: Record<NoteAction, string> = {
@@ -44,7 +45,7 @@ const FAILURES: Record<NoteAction, string> = {
   repost: "Couldn't repost this. Please try again."
 };
 
-const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+const inSats = (sats: number) => `${sats.toLocaleString('en')} ${sats === 1 ? 'sat' : 'sats'}`;
 
 /** Replies, reposts, likes and zaps for a note, with buttons to add your own. */
 export default function NoteActions({ id, user, pool, nostrExists, keyValue, onDeleted, note }: Props) {
@@ -63,7 +64,14 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
   // The address comes from the author's profile, which has loaded once their name or picture changes
   const zapAddress = useMemo(() => getZapAddress(user), [user.pubkey, user.name, user.image, user.nip05]);
   // ProfilesModal reloads whenever it is given a new array
-  const listed = useMemo(() => list ? getPeople(id, list).map(pubkey => nip19.npubEncode(pubkey)) : [], [id, list]);
+  const zappers = useMemo(() => list === 'zaps' ? getZappers(id) : [], [id, list]);
+  const listed = useMemo(() => (list === 'zaps' ? zappers.map(({ person }) => person) : list ? getPeople(id, list) : [])
+    .map(pubkey => nip19.npubEncode(pubkey)), [id, list, zappers]);
+  const zapDetails = useMemo(() => new Map(zappers.map(({ person, sats, message }) =>
+    [nip19.npubEncode(person), { note: sats ? inSats(sats) : '', message: isMuted(person) ? '' : message }])), [zappers]);
+
+  useEffect(() => setZapAddress(id, zapAddress), [id, zapAddress]);
+  useEffect(() => { if (stats.hasDoubtfulZaps) checkZaps(id); }, [id, zapAddress, stats.hasDoubtfulZaps]);
 
   const requireLogin = (action: () => void) => () => {
     if (isLoggedIn) action();
@@ -112,7 +120,8 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
       />
       <Action
         icon={stats.zapped ? <BoltSolidIcon className="h-[18px] w-[18px] text-amber-400" /> : <BoltIcon className="h-[18px] w-[18px]" />}
-        label={zapAddress ? 'Zap' : `${user.name} can't receive zaps`} count={stats.zaps} capped={stats.capped}
+        label={zapAddress ? 'Zap' : `${user.name} can't receive zaps`} count={stats.sats} capped={stats.capped}
+        countLabel={`Zapped ${inSats(stats.sats)} by ${stats.zaps} ${stats.zaps === 1 ? 'person' : 'people'}`}
         color="hover:text-amber-400" disabled={!zapAddress}
         onClick={requireLogin(() => setZapping(true))}
         onShowPeople={() => setList('zaps')}
@@ -165,7 +174,8 @@ export default function NoteActions({ id, user, pool, nostrExists, keyValue, onD
       )}
 
       {list && (
-        <ProfilesModal npubs={listed} pool={pool} isOpen onClose={() => setList(null)} title={LIST_TITLES[list]} />
+        <ProfilesModal npubs={listed} pool={pool} isOpen onClose={() => setList(null)} details={zapDetails}
+          title={list === 'zaps' ? `${LIST_TITLES.zaps} ${inSats(stats.sats)}` : LIST_TITLES[list]} />
       )}
     </div>
   );
@@ -222,10 +232,12 @@ function DeleteDialog({ id, kind, pool, nostrExists, keyValue, onDeleted, onClos
   );
 }
 
-function Action({ icon, label, count, capped, color, activeColor = '', active, disabled, onClick, onShowPeople }: {
+function Action({ icon, label, count, countLabel = `${count} ${label}`, capped, color, activeColor = '', active, disabled, onClick, onShowPeople }: {
   icon: ReactNode;
   label: string;
   count: number;
+  /** Describes the count, for anything that isn't simply how many */
+  countLabel?: string;
   capped: boolean;
   /** Tailwind class for hovering */
   color: string;
@@ -237,7 +249,7 @@ function Action({ icon, label, count, capped, color, activeColor = '', active, d
   /** Without this, the count does the same as the icon */
   onShowPeople?: () => void;
 }) {
-  const number = count > 0 ? compact.format(count) + (capped && count >= 500 ? '+' : '') : '';
+  const number = count > 0 ? compactNumber(count) + (capped && count >= 500 ? '+' : '') : '';
   const tone = active ? activeColor : disabled ? 'text-gray-600' : `text-gray-400 ${color}`;
   return (
     <div className={`flex items-center transition-colors ${tone}`}>
@@ -257,7 +269,8 @@ function Action({ icon, label, count, capped, color, activeColor = '', active, d
         type="button"
         disabled={!number}
         onClick={onShowPeople ?? onClick}
-        aria-label={number ? `${number} ${label}` : undefined}
+        aria-label={number ? countLabel : undefined}
+        title={number ? countLabel : undefined}
         aria-hidden={!number}
         className={`min-w-[1.25rem] sm:min-w-[2rem] py-2 text-left text-xs tabular-nums ${number ? 'hover:underline' : 'cursor-default'}`}
       >
