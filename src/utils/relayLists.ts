@@ -4,8 +4,12 @@ import { INDEX_RELAYS, RELAYS } from './constants';
 import { Account } from './followUtils';
 import { QueuedPool, isStruggling, publishEvent, queryRelay, signEvent } from './relayPool';
 
-const RELAY_LIST_KIND = 10002;
-const LISTS_KEY = 'relay_lists';
+/** Where someone posts and reads (NIP-65) */
+export const RELAY_LIST_KIND = 10002;
+/** Where someone gets the newer kind of private message (NIP-17). Without one, they can't. */
+export const INBOX_LIST_KIND = 10050;
+const LISTS_KEYS = { [RELAY_LIST_KIND]: 'relay_lists', [INBOX_LIST_KIND]: 'inbox_lists' };
+type ListKind = keyof typeof LISTS_KEYS;
 const DELIVERED_KEY = 'delivered_to';
 const MAX_REMEMBERED = 500;
 const LIST_EXPIRY = 3 * 24 * 60 * 60 * 1000;
@@ -19,6 +23,7 @@ export const ELSEWHERE_WAIT = 2500;
 const MAX_RELAYS_EACH = 4;
 const MAX_DELIVERIES = 12;
 const MAX_RECIPIENTS = 20;
+const PUBLISH_TIMEOUT = 8000;
 
 export interface RelayList {
   /** Where they post */
@@ -56,6 +61,10 @@ export function parseRelayList(event: Pick<Event, 'tags'>): RelayList {
   return { write: usedFor('read'), read: usedFor('write') };
 }
 
+const parseInboxList = (event: Pick<Event, 'tags'>): RelayList => ({
+  write: [], read: [...new Set(event.tags.filter(tag => tag[0] === 'relay').flatMap(tag => cleanRelay(tag[1]) ?? []))]
+});
+
 /** Those to visit besides ours, which is only worth it if they don't use any of ours. */
 export function relaysElsewhere(relays: string[]): string[] {
   if (relays.some(relay => RELAYS.includes(relay) && !isStruggling(relay))) return [];
@@ -69,7 +78,7 @@ function remember<T>(key: string, id: string, value: T) {
 }
 
 /** The newest lists on some relays, and which relays answered. */
-function askForLists(pool: SimplePool, relays: string[], authors: string[], patient = false): Promise<{ lists: Map<string, Event>; answered: string[] }> {
+function askForLists(pool: SimplePool, kind: ListKind, relays: string[], authors: string[], patient = false): Promise<{ lists: Map<string, Event>; answered: string[] }> {
   return new Promise(resolve => {
     const lists = new Map<string, Event>();
     const answered: string[] = [];
@@ -80,7 +89,7 @@ function askForLists(pool: SimplePool, relays: string[], authors: string[], pati
       resolve({ lists, answered });
     };
     if (left === 0) finish();
-    relays.forEach(relay => queryRelay(pool, relay, { kinds: [RELAY_LIST_KIND], authors }).then(answer => {
+    relays.forEach(relay => queryRelay(pool, relay, { kinds: [Number(kind)], authors }).then(answer => {
       for (const event of answer.events) {
         if (event.created_at > (lists.get(event.pubkey)?.created_at ?? -1)) lists.set(event.pubkey, event);
       }
@@ -102,30 +111,31 @@ async function visit<T>(relays: string[], work: (pool: SimplePool) => Promise<T>
 }
 
 /** Which relays people use. Those without a list are left out. */
-export async function getRelayLists(pool: SimplePool, pubkeys: string[]): Promise<Map<string, RelayList>> {
-  const remembered = readJson<Record<string, Remembered>>(LISTS_KEY, {});
+export async function getRelayLists(pool: SimplePool, pubkeys: string[], kind: ListKind = RELAY_LIST_KIND): Promise<Map<string, RelayList>> {
+  const key = LISTS_KEYS[kind];
+  const remembered = readJson<Record<string, Remembered>>(key, {});
   const result = new Map<string, RelayList>();
   let missing = [...new Set(pubkeys)].filter(pubkey => {
     const known = remembered[pubkey];
-    if (!known || Date.now() - known.at > (known.found ? LIST_EXPIRY : NO_LIST_EXPIRY)) return true;
-    if (known.found) result.set(pubkey, known);
-    return false;
+    // An old one still beats none, if there turns out to be nothing newer
+    if (known?.found) result.set(pubkey, known);
+    return !known || Date.now() - known.at > (known.found ? LIST_EXPIRY : NO_LIST_EXPIRY);
   });
   const use = ({ lists }: { lists: Map<string, Event> }) => {
     lists.forEach((event, pubkey) => {
-      const list = parseRelayList(event);
+      const list = kind === INBOX_LIST_KIND ? parseInboxList(event) : parseRelayList(event);
       result.set(pubkey, list);
-      remember<Remembered>(LISTS_KEY, pubkey, { ...list, found: true, at: Date.now() });
+      remember<Remembered>(key, pubkey, { ...list, found: true, at: Date.now() });
     });
     missing = missing.filter(pubkey => !lists.has(pubkey));
   };
-  if (missing.length > 0) use(await askForLists(pool, RELAYS, missing));
+  if (missing.length > 0) use(await askForLists(pool, kind, RELAYS, missing));
   // Ours only have about half of them, and these collect the rest
   if (missing.length > 0 && INDEX_RELAYS.length > 0) {
-    const found = await visit(INDEX_RELAYS, own => askForLists(own, INDEX_RELAYS, missing));
+    const found = await visit(INDEX_RELAYS, own => askForLists(own, kind, INDEX_RELAYS, missing));
     use(found);
     if (found.answered.length > 0) {
-      missing.forEach(pubkey => remember<Remembered>(LISTS_KEY, pubkey, { write: [], read: [], found: false, at: Date.now() }));
+      missing.filter(pubkey => !result.has(pubkey)).forEach(pubkey => remember<Remembered>(key, pubkey, { write: [], read: [], found: false, at: Date.now() }));
     }
   }
   return result;
@@ -184,22 +194,45 @@ export async function publishPublicly(pool: SimplePool | null, event: Event): Pr
   if (pool) deliver(pool, event);
 }
 
-/** Whether someone has a relay list. Null if too few relays answered to be sure there isn't one. */
-export async function hasRelayList(pool: SimplePool, pubkey: string): Promise<boolean | null> {
+/** Where someone gets private messages. Empty if they can't. */
+export async function getInboxRelays(pool: SimplePool, pubkey: string): Promise<string[]> {
+  const relays = (await getRelayLists(pool, [pubkey], INBOX_LIST_KIND)).get(pubkey)?.read ?? [];
+  // Ours first, as they're already connected
+  return [...relays.filter(relay => RELAYS.includes(relay)), ...relays.filter(relay => !RELAYS.includes(relay))].slice(0, MAX_RELAYS_EACH);
+}
+
+/** Resolves once one of these relays accepts the event. Throws if none do. */
+export async function publishTo(pool: SimplePool, relays: string[], event: Event): Promise<void> {
+  const within = (attempt: Promise<string>) => Promise.race([attempt, new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error('Timed out')), PUBLISH_TIMEOUT);
+  })]);
+  const ours = relays.filter(relay => RELAYS.includes(relay));
+  const others = relays.filter(relay => !RELAYS.includes(relay));
+  const visitor = new QueuedPool();
+  const visiting = visitor.publish(others, event).map(within);
+  Promise.allSettled(visiting).then(() => visitor.close(others));
+  await Promise.any([...pool.publish(ours, event).map(within), ...visiting]);
+}
+
+/** Whether someone has a list of this kind. Null if too few relays answered to be sure there isn't one. */
+export async function hasList(pool: SimplePool, pubkey: string, kind: ListKind): Promise<boolean | null> {
   const [ours, index] = await Promise.all([
-    askForLists(pool, RELAYS, [pubkey], true),
-    visit(INDEX_RELAYS, own => askForLists(own, INDEX_RELAYS, [pubkey], true))
+    askForLists(pool, kind, RELAYS, [pubkey], true),
+    visit(INDEX_RELAYS, own => askForLists(own, kind, INDEX_RELAYS, [pubkey], true))
   ]);
   if (ours.lists.size + index.lists.size > 0) return true;
   return ours.answered.length >= RELAYS.length / 2 && index.answered.length >= INDEX_RELAYS.length / 2 ? false : null;
 }
 
-/** Tells other apps where to find someone's posts. Only for people without a list, as it replaces the whole thing. */
-export async function publishRelayList({ pool, nostrExists, keyValue }: Account): Promise<void> {
+/** Tells other apps where to find someone's posts, or send them private messages. Only for people without a list, as it replaces the whole thing. */
+export async function publishList({ pool, nostrExists, keyValue }: Account, kind: ListKind): Promise<void> {
+  const isInbox = kind === INBOX_LIST_KIND;
   const event = await signEvent({
-    kind: RELAY_LIST_KIND, created_at: Math.floor(Date.now() / 1000), tags: RELAYS.map(relay => ['r', relay]), content: ''
+    // Three are plenty for messages, as every one gets a copy
+    kind: Number(kind), created_at: Math.floor(Date.now() / 1000), content: '',
+    tags: isInbox ? RELAYS.slice(-3).map(relay => ['relay', relay]) : RELAYS.map(relay => ['r', relay])
   }, nostrExists, keyValue);
   await publishEvent(pool, event);
-  remember<Remembered>(LISTS_KEY, event.pubkey, { ...parseRelayList(event), found: true, at: Date.now() });
+  remember<Remembered>(LISTS_KEYS[kind], event.pubkey, { ...(isInbox ? parseInboxList(event) : parseRelayList(event)), found: true, at: Date.now() });
   visit(INDEX_RELAYS, own => Promise.allSettled(own.publish(INDEX_RELAYS, event)));
 }

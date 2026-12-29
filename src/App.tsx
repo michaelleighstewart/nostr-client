@@ -26,6 +26,7 @@ import { getNostrPublicKeySafe, getUserPublicKey } from './utils/profileUtils';
 import { loadMutes } from './utils/mutes';
 import { setViewer, useViewer } from './utils/noteStats';
 import { safeSetItem } from './utils/cachingUtils';
+import { startInbox } from './utils/privateMessages';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import Loading from './components/Loading';
@@ -164,6 +165,11 @@ function App() {
 
   const viewer = useViewer();
   useEffect(() => { loadMutes(pool, viewer); }, [pool, viewer]);
+  useEffect(() => {
+    if (nostrExists === null) return;
+    startInbox(pool, viewer ? { pool, pubkey: viewer, nostrExists, keyValue: key } : null);
+    return () => startInbox(pool, null);
+  }, [pool, viewer, nostrExists, key]);
 
   const isLoggedIn = !!key;
   // With a private key there's no need to wait and see if there's an extension too

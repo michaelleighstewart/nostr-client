@@ -23,9 +23,9 @@ import { showCustomToast } from "./CustomToast";
 import { useCallback, useLayoutEffect } from "react";
 import { setMuted, useMutes } from "../utils/mutes";
 import { handleFollowUnfollow } from "../utils/followUtils";
-import { fetchFromOwnRelays } from "../utils/relayLists";
+import { RELAY_LIST_KIND, fetchFromOwnRelays } from "../utils/relayLists";
 import { validatePrivateKey } from "../utils/helperFunctions";
-import RelayListPrompt from "./RelayListPrompt";
+import ListOffer from "./ListOffer";
 
 interface ProfileProps {
     keyValue: string;
@@ -372,7 +372,10 @@ const Profile: React.FC<ProfileProps> = ({ keyValue, pool, nostrExists }) => {
             )}
 
             {isOwnProfile && profileData && !editing && (nostrExists || validatePrivateKey(keyValue)) && (
-                <RelayListPrompt account={{ pool, nostrExists, keyValue }} pubkey={pubkey} />
+                <ListOffer account={{ pool, nostrExists, keyValue }} pubkey={pubkey} kind={RELAY_LIST_KIND}
+                    title="Help people in other apps find you" action="Publish list" done="Other apps can now find your posts">
+                    Your account doesn't say which relays you post to, so some Nostr apps may miss your posts. You can publish the ones Ghostcopywrite uses. Anyone will be able to see the list.
+                </ListOffer>
             )}
 
             {!pubkey || (unreachable.length === RELAYS.length && !profileData) ? null : loadingPosts ? (

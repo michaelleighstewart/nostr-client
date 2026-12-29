@@ -1,9 +1,12 @@
-import { publishEvent, signEvent, useRelaysReady } from '../utils/relayPool';
-import React, { useState, useEffect, useRef } from 'react';
+import { useRelaysReady } from '../utils/relayPool';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { SimplePool, Event } from 'nostr-tools';
 import { RELAYS } from '../utils/constants';
-import { decryptMessage, encryptMessage } from '../utils/messageUtils';
+import { decryptMessage } from '../utils/messageUtils';
+import { InboxUnreachableError, canSendPrivately, loadInboxHistory, sendMessage, useInbox } from '../utils/privateMessages';
+import { explainSendError } from '../utils/sendErrors';
+import WaitingMessages from './WaitingMessages';
 import { getUserPublicKey } from '../utils/profileUtils';
 import { loadMetadata } from '../utils/metadataLoader';
 import { showCustomToast } from './CustomToast';
@@ -50,7 +53,12 @@ const PAGE_SIZE = 20;
 
 const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists }) => {
   const { id } = useParams<{ id: string }>();
-  const [messages, setMessages] = useState<Message[]>([]);
+  /** The older kind, loaded a page at a time. The newer ones come from the inbox. */
+  const [oldMessages, setMessages] = useState<Message[]>([]);
+  const inbox = useInbox();
+  /** Null until it's known what the other person can read */
+  const [isPrivate, setIsPrivate] = useState<boolean | null>(null);
+  const [inboxFailed, setInboxFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [userPubkey, setUserPubkey] = useState<string>('');
   const [newMessage, setNewMessage] = useState<string>('');
@@ -140,6 +148,8 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     if (!isPoolReady || !userPubkey) return;
     const initialFetch = fetchMessages(Math.floor(Date.now() / 1000));
     
+    loadInboxHistory();
+
     // Set up a subscription for new messages
     const newMessagesSub = pool?.subscribeMany(
       RELAYS,
@@ -183,6 +193,21 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     };
   }, [pool, isPoolReady, id, userPubkey, nostrExists, keyValue]);
 
+  const messages = useMemo(() => {
+    // Older ones wait for their place, until the messages around them have loaded
+    const privately = inbox.messages.filter(({ other, created_at }) => other === id && (!hasOlderMessages || created_at >= oldestMessageTimestamp || oldMessages.length === 0));
+    return [...oldMessages, ...privately].sort((a, b) => b.created_at - a.created_at);
+  }, [oldMessages, inbox.messages, id, hasOlderMessages, oldestMessageTimestamp]);
+
+  useEffect(() => {
+    setIsPrivate(null);
+    setInboxFailed(false);
+    if (!pool || !isPoolReady || !id || !userPubkey) return;
+    let cancelled = false;
+    canSendPrivately(pool, { pool, nostrExists, keyValue }, id).then(can => { if (!cancelled) setIsPrivate(can); });
+    return () => { cancelled = true; };
+  }, [pool, isPoolReady, id, userPubkey, nostrExists, keyValue]);
+
   useEffect(() => {
     if (userPubkey && messages.length > 0) markMessagesViewed(userPubkey);
   }, [userPubkey, messages.length]);
@@ -192,40 +217,28 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
     loadMetadata(pool, [userPubkey, id]).then(setUserMetadata);
   }, [pool, id, userPubkey]);
 
-  const handleSendMessage = async () => {
+  const handleSendMessage = async (oldStyle = false) => {
     if (!pool || !id || !userPubkey || !newMessage.trim() || sending) return;
     setSending(true);
 
-    let signedEvent: Event;
+    let sent: Event | null;
     try {
-      signedEvent = await signEvent({
-        kind: 4,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [['p', id]],
-        content: await encryptMessage(id, newMessage, nostrExists, keyValue),
-      }, nostrExists, keyValue);
-      await publishEvent(pool, signedEvent);
+      sent = await sendMessage(pool, { pool, pubkey: userPubkey, nostrExists, keyValue }, id, newMessage, oldStyle);
     } catch (error) {
       console.error('Error sending message:', error);
-      showCustomToast('Failed to send message. Please try again.', 'error');
+      if (error instanceof InboxUnreachableError) setInboxFailed(true);
+      else showCustomToast(explainSendError(error), 'error');
       return;
     } finally {
       setSending(false);
     }
 
-    // Add the new message to the messages state
-    const newMessageObj: Message = {
-      id: signedEvent.id,
-      content: newMessage,
-      created_at: signedEvent.created_at,
-      pubkey: userPubkey,
-    };
-
-    setMessages(prevMessages => {
-      if (prevMessages.some(m => m.id === newMessageObj.id)) return prevMessages;
-      const updatedMessages = [newMessageObj, ...prevMessages];
-      return updatedMessages;
-    });
+    // Private ones are already in the inbox
+    if (sent) {
+      const { id: sentId, created_at } = sent;
+      setMessages(prev => (prev.some(m => m.id === sentId) ? prev : [{ id: sentId, content: newMessage, created_at, pubkey: userPubkey }, ...prev]));
+    }
+    setInboxFailed(false);
     setNewMessage('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
@@ -313,6 +326,7 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           <Avatar src={partner?.picture} name={partner?.name} />
         </Link>
       </PageHeader>
+      {userPubkey && <WaitingMessages pubkey={userPubkey} />}
       <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1.5 pr-1">
         {loading ? <Loading vCentered={false} /> : (
           <>
@@ -344,6 +358,12 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           </>
         )}
       </div>
+      {inboxFailed && (
+        <div className="card p-3 mt-3" role="alert">
+          <p className="text-sm text-gray-300 mb-2">Their private inbox isn't responding. You can try again, or send this the older way, where relays can see that you're messaging them.</p>
+          <button type="button" className="btn-secondary text-sm" disabled={sending} onClick={() => handleSendMessage(true)}>Send the older way</button>
+        </div>
+      )}
       <form className="flex items-end gap-2 pt-3" onSubmit={event => { event.preventDefault(); handleSendMessage(); }}>
         <textarea
           ref={textareaRef}
@@ -365,6 +385,9 @@ const Conversation: React.FC<ConversationProps> = ({ keyValue, pool, nostrExists
           <PaperAirplaneIcon className="h-5 w-5" />
         </button>
       </form>
+      <p className="text-xs text-gray-400 pt-1.5 min-h-[1.5rem]">
+        {isPrivate === null ? '' : isPrivate ? "Private: relays can't see who sent your messages." : "Relays can see that you're messaging each other, but not what you say."}
+      </p>
       {modalImage && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50" onClick={() => setModalImage(null)}>
           <img src={modalImage} alt="" className="max-w-[90%] max-h-[90%] object-contain" />

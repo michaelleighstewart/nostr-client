@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { SimplePool } from 'nostr-tools';
-import { encryptMessage } from '../utils/messageUtils';
-import { publishEvent, signEvent, toPubkey } from '../utils/relayPool';
+import { sendMessage } from '../utils/privateMessages';
+import { explainSendError } from '../utils/sendErrors';
+import { useViewer } from '../utils/noteStats';
+import { toPubkey } from '../utils/relayPool';
 import { loadMetadata } from '../utils/metadataLoader';
 import { showCustomToast } from './CustomToast';
 import { Avatar, Dialog } from './ui';
@@ -21,6 +23,7 @@ interface UserInfo {
 }
 
 const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, pool, nostrExists, keyValue, initialRecipientNpub }) => {
+  const viewer = useViewer();
   const [recipientNpub, setRecipientNpub] = useState('');
   const [messageContent, setMessageContent] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -57,7 +60,7 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
   };
 
   const handleSendMessage = async () => {
-    if (!pool || !recipientNpub || !messageContent.trim()) return;
+    if (!pool || !viewer || !recipientNpub || !messageContent.trim()) return;
 
     setIsSending(true);
 
@@ -67,13 +70,7 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
         showCustomToast("That isn't a valid npub", "error");
         return;
       }
-      const encryptedContent = await encryptMessage(recipientPubkey, messageContent, nostrExists, keyValue);
-      await publishEvent(pool, await signEvent({
-        kind: 4,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [['p', recipientPubkey]],
-        content: encryptedContent,
-      }, nostrExists, keyValue));
+      await sendMessage(pool, { pool, pubkey: viewer, nostrExists, keyValue }, recipientPubkey, messageContent);
 
       showCustomToast("Message sent", "success");
       onClose();
@@ -82,7 +79,7 @@ const NewMessageDialog: React.FC<NewMessageDialogProps> = ({ isOpen, onClose, po
       setRecipientInfo(null);
     } catch (error) {
       console.error('Error sending message:', error);
-      showCustomToast("Failed to send message", "error");
+      showCustomToast(explainSendError(error), "error");
     } finally {
       setIsSending(false);
     }

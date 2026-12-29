@@ -23,7 +23,7 @@ vi.mock('./relayPool', async original => ({
 }));
 
 import { INDEX_RELAYS, RELAYS } from './constants';
-import { cleanRelay, deliver, fetchFromOwnRelays, getRelayLists, hasRelayList, parseRelayList, relaysElsewhere } from './relayLists';
+import { cleanRelay, deliver, fetchFromOwnRelays, getRelayLists, hasList, parseRelayList, relaysElsewhere } from './relayLists';
 
 const [ann, bob, cat] = ['a', 'b', 'c'].map(letter => letter.repeat(64));
 const pool = {} as SimplePool;
@@ -101,9 +101,9 @@ test("posts also go where the author's list says", async () => {
 });
 
 test('is only sure there is no list when enough relays answer', async () => {
-  expect(await hasRelayList(pool, ann)).toBe(false);
+  expect(await hasList(pool, ann, 10002)).toBe(false);
   INDEX_RELAYS.slice(1).forEach(relay => delete net.relays[relay]);
-  expect(await hasRelayList(pool, ann)).toBeNull();
+  expect(await hasList(pool, ann, 10002)).toBeNull();
   net.relays[INDEX_RELAYS[0]] = [list(ann, [['r', 'wss://a.com']])];
-  expect(await hasRelayList(pool, ann)).toBe(true);
+  expect(await hasList(pool, ann, 10002)).toBe(true);
 });
