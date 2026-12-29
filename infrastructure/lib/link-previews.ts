@@ -23,7 +23,7 @@ export class LinkPreviews extends Construct {
 
     const handler = new Function(this, 'Handler', {
       // Newer than this version of the CDK knows about. It has WebSocket built in.
-      runtime: new Runtime('nodejs22.x', RuntimeFamily.NODEJS),
+      runtime: new Runtime('nodejs24.x', RuntimeFamily.NODEJS),
       code: Code.fromAsset('../preview-lambda', { exclude: ['*.test.mjs', 'README.md'] }),
       handler: 'index.handler',
       memorySize: 512,
