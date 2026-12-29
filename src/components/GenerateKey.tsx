@@ -5,7 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { markAccountCreated } from '../utils/followUtils';
 import { UploadError, uploadFile, validatePrivateKey } from '../utils/helperFunctions';
 import { useViewer } from '../utils/noteStats';
-import { publishRelayList } from '../utils/relayLists';
+import { INBOX_LIST_KIND, RELAY_LIST_KIND, publishList } from '../utils/relayLists';
 import { publishEvent, signEvent } from '../utils/relayPool';
 import { showCustomToast } from './CustomToast';
 import ConnectExtension from './ConnectExtension';
@@ -83,8 +83,8 @@ function Create({ setKeyValue, pool }: { setKeyValue: (value: string) => void; p
         tags: [],
         content: JSON.stringify({ name: name.trim(), picture })
       }, false, nsec));
-      // Worth having, but not worth failing over. Their profile offers it again.
-      await publishRelayList({ pool, nostrExists: false, keyValue: nsec }).catch(error => console.warn('No relay list:', error));
+      // Worth having, but not worth failing over. The app offers them again.
+      await Promise.allSettled([RELAY_LIST_KIND, INBOX_LIST_KIND].map(kind => publishList({ pool, nostrExists: false, keyValue: nsec }, kind as typeof RELAY_LIST_KIND)));
       markAccountCreated(getPublicKey(nip19.decode(nsec).data as Uint8Array));
       // First, because signing in starts the page afresh
       navigate('/generate-key?welcome=1', { replace: true });

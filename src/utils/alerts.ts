@@ -5,6 +5,7 @@ import { safeSetItem } from './cachingUtils';
 import { isMuted } from './mutes';
 import { getZapRequest } from './zapTrust';
 import { isMachineData } from './noteUtils';
+import { getInbox, watchInbox } from './privateMessages';
 import { queryFast } from './relayPool';
 
 const DAY = 24 * 60 * 60;
@@ -109,11 +110,12 @@ export function useUnread(pool: SimplePool | null, pubkey: string | null): { ale
     let timer: ReturnType<typeof setTimeout> | undefined;
     let latest = { alerts: 0, messages: 0 };
 
+    const newestPrivate = () => getInbox().messages.find(message => message.pubkey !== pubkey && !isMuted(message.pubkey))?.created_at ?? 0;
     const update = () => {
       if (cancelled) return;
       setUnread({
         alerts: latest.alerts > lastViewedAlerts(pubkey),
-        messages: latest.messages > (Number(localStorage.getItem(messagesKey(pubkey))) || 0)
+        messages: Math.max(latest.messages, newestPrivate()) > (Number(localStorage.getItem(messagesKey(pubkey))) || 0)
       });
     };
     const check = async () => {
@@ -132,11 +134,13 @@ export function useUnread(pool: SimplePool | null, pubkey: string | null): { ale
     };
     check();
     seenListeners.add(update);
+    const stopWatching = watchInbox(update);
     document.addEventListener('visibilitychange', check);
     return () => {
       cancelled = true;
       clearTimeout(timer);
       seenListeners.delete(update);
+      stopWatching();
       document.removeEventListener('visibilitychange', check);
     };
   }, [pool, pubkey]);
